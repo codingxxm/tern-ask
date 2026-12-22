@@ -305,7 +305,10 @@ local function callbacks(s)
                 halt(s, cx, t("ssh_changed"), true)
                 return
             end
-            local row = {kind = "tool", mode = s.mode, command = script, status = "pending"}
+            -- Row positions change when old messages roll out of the transcript.
+            s.toolNumber = s.toolNumber + 1
+            local row = {kind = "tool", key = "tool-" .. s.toolNumber,
+                mode = s.mode, command = script, status = "pending"}
             table.insert(s.rows, row)
             s.call = {id = id, ticket = nonce(), row = row, context = s.context}
             if s.auto then
@@ -473,7 +476,7 @@ local function open(cx, source, call)
         local token = nonce()
         local id = n:new_block("ssh-ask.chat", {token}, "over")
         if not id then n:toast("error", t("chat_not_ready")); return finish(false) end
-        local s = {chat = id, token = token, source = source, rows = tern.json.array({}),
+        local s = {chat = id, token = token, source = source, rows = tern.json.array({}), toolNumber = 0,
             phase = "idle", start = tern.now()}
         selectTarget(s, dest)
         if not dest then table.insert(s.rows, {kind = "notice", text = t("chat_unavailable")}) end

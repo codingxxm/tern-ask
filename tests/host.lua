@@ -67,8 +67,8 @@ local function view(phase, auto, ticket, progress)
     progress = progress or {}
     local mode, rows = progress.mode or "ssh", progress.rows or {}
     local target = progress.target or (mode == "ssh" and "qa@host" or mode == "local" and "macOS" or "")
-    if phase == "approval" or phase == "running" then
-        rows[1] = {kind = "tool", mode = progress.rowMode or mode,
+    if not progress.rows and (phase == "approval" or phase == "running") then
+        rows[1] = {kind = "tool", key = "tool1", mode = progress.rowMode or mode,
             status = phase == "approval" and "pending" or "running", command = progress.command or "uname"}
     end
     assert(message({data = {op = "view", token = "fixture", phase = phase,
@@ -104,11 +104,37 @@ assert(initial.editor.placeholder == catalogs.en.ui_ask and not initial.editor.p
 assert(englishIdle:find(catalogs.en.ui_ssh, 1, true) and englishIdle:find(context, 1, true))
 local _, englishApproval, pending = view("approval", false, "en2", {context = {dir = "/tmp/项目"}})
 assert(englishApproval:find("Allow once", 1, true) and englishApproval:find(context, 1, true))
-assert(pending.tool.title == catalogs.en.ui_ssh and pending.code.lang == "bash")
+assert(pending.tool.title == catalogs.en.ui_ssh and pending.code.lang == "bash" and pending.code.text == "uname")
 assert(englishApproval:find(catalogs.en.ui_ssh, 1, true) and englishApproval:find("qa@host", 1, true))
-local _, englishTime = view("running", false, "en2", {elapsed = 75, canInterrupt = true})
+local _, englishTime, beforeOutput = view("running", false, "en2", {elapsed = 75, canInterrupt = true})
+assert(beforeOutput.tool.collapsible and beforeOutput.tool.collapsed and not beforeOutput.code)
 assert(englishTime:find("Elapsed 01:15", 1, true) and not englishTime:find(context, 1, true))
 assert(englishTime:find("qa@host", 1, true))
+
+-- Tern remembers a click while the key and initial fold stay unchanged.
+-- The body must keep receiving the full stream even when hidden.
+for _, mode in ipairs({"local", "ssh"}) do
+    local call = {kind = "tool", key = "tool2", mode = mode, command = "pwd", status = "running", output = "start"}
+    local rows = {{kind = "user", text = "check"}, call}
+    local function checkFold()
+        local running = call.status == "running"
+        local _, _, nodes = view(running and "running" or "idle", false, running and "call" or nil,
+            {mode = mode, rows = rows})
+        local tool = nodes.tool
+        assert(tool.collapsible and tool.collapsed and tool.preview == nil)
+        assert(tool.status == call.status and nodes.code.text == call.output)
+        return assert(tool.key)
+    end
+    local key = checkFold()
+    call.output = "start\n" .. string.rep("more\n", 80)
+    assert(checkFold() == key)
+    call.status = "done"
+    table.remove(rows, 1) -- trimming old history moves the tool to another index
+    assert(checkFold() == key)
+    call = {kind = "tool", key = "tool3", mode = mode, command = "pwd", status = "error", output = "failed"}
+    table.insert(rows, call) -- same command and original index, distinct fold
+    assert(checkFold() ~= key)
+end
 
 -- Local runs and chat must not suggest that SSH is involved. Previous tools
 -- in the transcript keep their own mode independently of the active target.
@@ -123,7 +149,7 @@ for _, lang in ipairs({"zh", "en"}) do
     chat.key(s, {name = "enter", ctrl = true})
     expect()
     local _, _, history = view("idle", false, nil, {mode = "chat", rows = {
-        {kind = "tool", mode = "local", command = "pwd", status = "done"},
+        {kind = "tool", key = "tool4", mode = "local", command = "pwd", status = "done"},
         {kind = "reply", text = "ok"},
     }})
     assert(history.message.author == "Ask" and history.tool.title == dict.ui_local)
@@ -256,4 +282,4 @@ chat.key(s, {name = "escape"})
 expect("close")
 chat.unmount(s)
 expect()
-print("Ask modes, targets, command previews, approvals, timers, interrupts and stale input checks passed")
+print("Ask modes, targets, command previews, output folding, approvals, timers, interrupts and stale input checks passed")

@@ -179,7 +179,9 @@ local function toolRow(row, id)
         exit = type(row.exit) == "number" and row.exit or nil,
         note = row.status == "pending" and t("ui_pending") or nil,
         age = row.status == "running" and 0 or nil, took = row.took,
-        collapsible = #children > 0, preview = {tail = 6},
+        -- Tern remembers clicks by key while this initial value stays constant.
+        -- A preview would still show output on every update of a folded tool.
+        collapsible = row.status == "running" or #children > 0, collapsed = true,
     }, children)
 end
 
@@ -190,7 +192,7 @@ end
 local function transcript(s)
     local items = {}
     for i, row in ipairs(s.rows) do
-        local id = "r" .. i
+        local id = row.key or "r" .. i
         if row.kind == "tool" then
             table.insert(items, toolRow(row, id))
             -- Long scripts belong in the scrollable transcript. Keep the

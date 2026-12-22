@@ -17,7 +17,8 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
    ```
 
 3. Focus a terminal. Use **Ctrl+Cmd+Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. You can also search for **Ask** in Tern’s command palette. The terminal can be busy and the prompt need not be empty.
-4. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**. When the chat is idle, press **Esc** to return to the terminal.
+4. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
+5. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
 
 **Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Tern already assigns Cmd+Enter to several built-in actions. If you use that chord, keep the built-in actions first and append `plugin.ssh-ask.ask` as the last action in the binding. Ask leaves `?` and Carly’s own shortcut alone.
 
