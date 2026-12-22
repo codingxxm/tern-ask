@@ -60,7 +60,7 @@ local function route(src, previous, ...)
 end
 
 -- Without the process API a literal launch line can identify a direct login.
-local src = {pane=22, line="ssh user@direct -p 2201", busy=true, program="zsh",
+local src = {kind="terminal", pane=22, line="ssh user@direct -p 2201", busy=true, program="zsh",
     prompt="user@other:~$", promptReady=false, cwd="/fixture"}
 local direct = route(src,nil,{{"tern","process","22","--json"},nil})
 check(direct.kind == "ssh" and direct.host == "user@direct", "direct SSH")
@@ -135,7 +135,7 @@ check(windows.kind == "ssh" and windows.host == "work", "Windows foreground SSH"
 tern.runtime.os = "macos"
 
 -- Only a prompt-ready local shell may run local commands.
-local idle = {pane=22,line="",program="/bin/zsh",promptReady=true,busy=false,cwd="/fixture"}
+local idle = {kind="terminal",pane=22,line="",program="/bin/zsh",promptReady=true,busy=false,cwd="/fixture"}
 local localInfo = {pane=22,child={pid=401},foreground={pid=401,name="-zsh"},group=401}
 local dest = route(idle,nil,process(localInfo))
 check(dest.kind=="local" and dest.identity=="401", "local shell")
@@ -146,6 +146,24 @@ localInfo.foreground = nil
 check(route(idle,nil,process(localInfo)).kind == "local", "idle shell without foreground job")
 check(route(idle,nil,process({pane=22,child={}})) == nil, "missing child PID")
 check(route(idle,nil,process({pane=22,child={pid=402},foreground=false})) == nil, "invalid foreground")
+-- Command launchers may be labelled agent even when the actual program
+-- running in their terminal is OpenSSH.
+local launched = {kind="agent",pane=22,line="",program="/bin/zsh",promptReady=true,busy=false,cwd="/fixture"}
+local profilePath = "/fixture Application Support/ssh-connect.config"
+local launchInfo = {pane=22,child={pid=781},group=781,foreground={
+    pid=781,name="ssh",argv={"ssh","-o","SendEnv=TERM_PROGRAM","-F",profilePath,"tern-ssh-h0123"}
+}}
+local viaManager = route(launched,nil,process(launchInfo))
+check(viaManager.kind=="ssh" and viaManager.host=="tern-ssh-h0123"
+    and table.concat(viaManager.args,"|")=="-F|"..profilePath, "command-launched SSH with profile config")
+check(route(launched,viaManager,process(launchInfo)), "verified command-launched SSH")
+check(route(launched,nil,process({pane=22,child={pid=781},foreground={pid=781,name="zsh"}})) == nil,
+    "agent terminal must not become local execution")
+check(route(launched,nil,{{"tern","process","22","--json"},nil}) == nil,
+    "agent terminal without live process metadata must stay chat only")
+launched.line="ssh fixture"
+check(route(launched,nil,{{"tern","process","22","--json"},nil}) == nil,
+    "agent command line alone must not enable execution")
 for key, value in pairs({promptReady=false,busy=true,line="custom-wrapper",program="ssh",cwd=""}) do
     local before = idle[key]
     idle[key] = value

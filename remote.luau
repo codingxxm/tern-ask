@@ -10,7 +10,9 @@ function M.running(p)
 end
 
 function M.terminal(p)
-    return p ~= nil and p.kind == "terminal" and type(p.exited) ~= "number"
+    -- Tern also labels command-launched terminal tabs as agent panes.
+    return p ~= nil and (p.kind == "terminal" or p.kind == "agent")
+        and type(p.block) ~= "string" and type(p.exited) ~= "number"
 end
 
 local function sensitive(s)

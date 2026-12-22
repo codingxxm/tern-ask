@@ -24,7 +24,7 @@ function M.owned(cx, id)
 end
 
 local function idle(source)
-    return source.promptReady and not source.busy and source.line == ""
+    return source.kind == "terminal" and source.promptReady and not source.busy and source.line == ""
         and shell(source.program) and type(source.cwd) == "string" and source.cwd ~= ""
 end
 
@@ -70,6 +70,8 @@ function M.resolve(source, cx, done)
     readProcess(cx, {"tern", "process", tostring(source.pane), "--json"}, function(raw, n)
         if not raw then
             -- Some headless or older Tern builds lack the CLI process API.
+            -- A command-launched agent pane needs a verified SSH process.
+            if source.kind == "agent" then return done(nil, n) end
             return done(target.parse(source.line) or (idle(source) and {kind="local"} or nil), n)
         end
         local ok, info = pcall(tern.json.decode, raw)

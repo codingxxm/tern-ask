@@ -23,7 +23,7 @@ local function snapshot(cx, id)
     if not data or type(data.lines) ~= "table" then data = {lines = {}} end
     local running = type(pane.running) == "table" and pane.running or {}
     return {
-        program = pane.program, promptReady = pane.at_prompt == true, busy = pane.busy == true,
+        kind = pane.kind, program = pane.program, promptReady = pane.at_prompt == true, busy = pane.busy == true,
         pane = id, cwd = pane.cwd, line = remote.running(pane), ms = running.ms or 0,
         prompt = data.lines[#data.lines] or "", lines = data.lines,
     }
@@ -36,7 +36,7 @@ local function current(s, cx)
     local pane = cx.session:pane(source.pane)
     if not remote.terminal(pane) then return false end
     if s.mode == "chat" then return true end
-    if not routing.owned(cx, source.pane) or pane.program ~= source.program then return false end
+    if not routing.owned(cx, source.pane) or pane.kind ~= source.kind or pane.program ~= source.program then return false end
     if s.mode == "local" and (pane.busy or not pane.at_prompt or pane.cwd ~= source.cwd) then return false end
     return remote.running(pane) == source.line
         and (type(pane.running) == "table" and pane.running.ms or 0) >= source.ms
@@ -471,7 +471,7 @@ local function open(cx, source, call)
         if call and call.cancelled then return end
         local function finish(ok) if call then call:reply(ok) end end
         local pane = n.session:pane(source.pane)
-        if n.session:focused() ~= source.pane or not remote.terminal(pane)
+        if n.session:focused() ~= source.pane or not remote.terminal(pane) or pane.kind ~= source.kind
             or remote.running(pane) ~= source.line then return finish(false) end
         local token = nonce()
         local id = n:new_block("tern-ask.chat", {token}, "over")

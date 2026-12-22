@@ -9,7 +9,9 @@ end
 
 eq(remote.terminal({kind="terminal",program="zsh"}),true)
 eq(remote.terminal({kind="terminal",program="ssh",exited=0}),false)
-eq(remote.terminal({kind="agent",program="ssh"}),false)
+eq(remote.terminal({kind="agent",program="ssh"}),true)
+eq(remote.terminal({kind="agent",program="ssh",exited=0}),false)
+eq(remote.terminal({kind="agent",program="ssh",block="tern-ask.chat"}),false)
 eq(remote.terminal(nil),false)
 for _, cmd in ipairs({"", " ", "echo ok\r", "ls\0", "ls\27[A",
                       "a\226\128\174b", "a\226\128\168b", "ls\127", string.rep("z",3585)}) do
@@ -483,6 +485,37 @@ event("approve",nil,view.ticket);eq(view.phase,"lost");eq(localLaunch,nil)
 event("close")
 calls.ask.run(cx);eq(view.mode,"chat");eq(view.ticket,nil)
 event("close");eq(#sent,0)
+
+-- A new tab from cx.hosts:terminal carries kind=agent even for ordinary
+-- OpenSSH. Verify the real foreground and keep the generated SSH config.
+local previousRun = mock.process.run
+local profilePath = "/fixture Application Support/ssh-connect.config"
+mock.json.decode = function()
+    return {pane=42,child={pid=273},group=273,foreground={
+        pid=273,name="ssh",argv={"ssh","-o","SendEnv=TERM_PROGRAM","-F",profilePath,"fixture"}
+    }}
+end
+mock.process.run = function(argv, _, cb)
+    eq(argv[1],"tern");eq(argv[2],"process")
+    cb({status=0,stdout="fixture-process"},cx)
+end
+pane={kind="agent",program="/bin/zsh",at_prompt=true,busy=false,cwd="/fixture"}
+prompt="user@fixture:~$"
+eq(calls.ask.available(cx),true)
+calls.ask.run(cx)
+eq(view.mode,"ssh");eq(view.target,"fixture")
+event("ask","check")
+events.tool("manager","pwd",cx)
+eq(view.phase,"approval")
+event("approve",nil,view.ticket)
+eq(view.phase,"running")
+eq(table.concat(proc.argv,"\0"):find("-F\0"..profilePath.."\0",1,true)~=nil,true)
+event("close")
+mock.process.run = previousRun
+mock.json.decode=nil
+calls.ask.run(cx)
+eq(view.mode,"chat");eq(view.ticket,nil);event("close")
+eq(#sent,0)
 focus=nil
 eq(calls.ask.available(cx),false)
 for _,platform in ipairs({"windows","linux"}) do
