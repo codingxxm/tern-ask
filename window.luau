@@ -503,7 +503,7 @@ local function registerAsk()
     end)
     tern.command({
         id = "ask", title = t("cmd_ask"), description = t("cmd_description"), icon = "sparkle",
-        keys = {tern.runtime.os == "macos" and "ctrl+cmd+enter" or "ctrl+alt+a"},
+        keys = tern.runtime.os == "macos" and {} or {"ctrl+alt+a"},
         available = function(cx)
             local id = cx.session:focused()
             return id ~= nil and remote.terminal(cx.session:pane(id))
@@ -515,6 +515,37 @@ local function registerAsk()
     })
 end
 
+-- The plugin keymap layer cannot reuse a chord occupied by built-in actions.
+-- Add Ask after those actions in the user layer, unless the user already
+-- customized this chord or bound Ask elsewhere.
+local function setupMacShortcut(cx)
+    if tern.runtime.os ~= "macos" then return end
+    local chord, action = "cmd+enter", "plugin.tern-ask.ask"
+    local function overlaps(key)
+        key = key:lower():gsub("%s+", ""):gsub("super%+", "cmd+"):gsub("%+return", "+enter")
+        return key == chord or key:sub(1, #chord + 1) == chord .. ">"
+    end
+    for key, binding in pairs(cx.settings:keybinds()) do
+        if overlaps(key) or binding == action then return end
+        if type(binding) == "table" then
+            for _, id in ipairs(binding) do
+                if id == action then return end
+            end
+        end
+    end
+    local effective = cx.actions:keys()
+    for key in pairs(effective) do
+        if key ~= chord and overlaps(key) then return end
+    end
+    local actions = {}
+    for _, id in ipairs(effective[chord] or {}) do
+        if id == action then return end
+        table.insert(actions, id)
+    end
+    table.insert(actions, action)
+    cx.settings:bind(chord, actions)
+end
+
 local locale
 local function sync()
     local language = tern.i18n.locale()
@@ -523,7 +554,11 @@ local function sync()
         registerAsk()
     end
 end
-tern.on("window_start", sync)
+sync()
+tern.on("window_start", function(cx)
+    sync()
+    setupMacShortcut(cx)
+end)
 for _, name in ipairs({"focus", "command_started", "command_finished", "pane_closed", "title"}) do
     tern.on(name, function(ev, cx)
         if name == "pane_closed" and chats[ev.pane] then close(chats[ev.pane]) end
@@ -540,4 +575,4 @@ end
 tern.on("unload", function()
     for _, s in pairs(chats) do close(s) end
 end)
-tern.timer(100, sync)
+tern.timer(0, setupMacShortcut)

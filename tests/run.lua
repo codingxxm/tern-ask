@@ -92,7 +92,15 @@ local transport=assert(loadfile("background.luau","t",setmetatable({require=func
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote})[m])
 end},{__index=_G})))()
 local target=dofile('target.luau')
-local cx={session={},hosts={},layout={},settings={}}
+local cx={session={},hosts={},layout={},settings={},actions={}}
+local overrides, bindings, installedBinding = {}, {["cmd+enter"]={"keep_quick","editor.newline_below"}}, nil
+function cx.settings:keybinds() return overrides end
+function cx.actions:keys() return bindings end
+function cx.settings:bind(chord, actions)
+    eq(chord,"cmd+enter")
+    installedBinding = table.concat(actions,",")
+    overrides[chord] = actions
+end
 function cx.hosts:list() return {{kind="local",panes={42}}} end
 local localLaunch
 local localjob={start=function(cwd,script,_,handlers)
@@ -135,7 +143,28 @@ end},{__index=_G})
 assert(loadfile("window.luau","t",env))()
 hooks.window_start(cx)
 eq(calls.question,nil)
-eq(calls.ask.keys[1],"ctrl+cmd+enter")
+eq(#calls.ask.keys,0)
+timers[0].f(cx)
+eq(installedBinding,"keep_quick,editor.newline_below,plugin.tern-ask.ask")
+installedBinding=nil
+timers[0].f(cx)
+eq(installedBinding,nil)
+for _, custom in ipairs({
+    {["Super+Return"]={"new_tab"}},
+    {["cmd+enter"]={}},
+    {["cmd+enter>x"]={"new_tab"}},
+    {["cmd+shift+a"]="plugin.tern-ask.ask"},
+    {["cmd+shift+a"]={"plugin.tern-ask.ask","new_tab"}},
+}) do
+    overrides=custom
+    timers[0].f(cx)
+    eq(installedBinding,nil)
+end
+overrides={}
+bindings["cmd+enter>x"]={"new_tab"}
+timers[0].f(cx)
+eq(installedBinding,nil)
+bindings["cmd+enter>x"]=nil
 eq(calls.ask.available(cx),true)
 pane.kind="plugin";eq(openFromCarly(cx),false);pane.kind="terminal"
 pane={kind="terminal",program="ssh",running={line="ssh fixture",ms=1000}}
@@ -463,5 +492,7 @@ for _,platform in ipairs({"windows","linux"}) do
     eq(calls.ask.keys[1],"ctrl+alt+a")
     eq(#calls.ask.keys,1)
     eq(calls.question,nil)
+    timers[0].f(cx)
+    eq(installedBinding,nil)
 end
 print(count.." checks passed")

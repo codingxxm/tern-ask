@@ -16,11 +16,12 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
    tern plugin list
    ```
 
-3. Focus a terminal. Use **Ctrl+Cmd+Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. You can also search for **Ask** in Tern’s command palette. The terminal can be busy and the prompt need not be empty.
-4. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
-5. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
+3. In **Settings → Plugins**, check that Ask is **Ready**. If Tern 1.0.1 shows it as Disabled even though its switch is on, click **Reload** or run `tern plugin reload tern-ask`. Tern loads plugin code only when the plugin is enabled.
+4. Focus a terminal. Use **Cmd+Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. You can also search for **Ask** in Tern’s command palette. The terminal can be busy and the prompt need not be empty.
+5. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
+6. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
 
-**Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Tern already assigns Cmd+Enter to several built-in actions. If you use that chord, keep the built-in actions first and append `plugin.tern-ask.ask` as the last action in the binding. Ask leaves `?` and Carly’s own shortcut alone.
+**Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Ask sets up Cmd+Enter when the plugin loads by adding `plugin.tern-ask.ask` after Tern’s built-in actions in the user keymap. Existing custom bindings for that chord or for Ask take precedence. To restore the default after resetting the binding, reload the plugin.
 
 **Upgrading from SSH Ask** — Ask uses the plugin ID `tern-ask`. Close any open chats from SSH Ask, remove the old plugin with `tern plugin remove ssh-ask`, then install Ask from the repository using the command above. If you customized the shortcut, bind it to the new action `plugin.tern-ask.ask`. For subsequent upgrades, close open Ask chats and add `--force` to the install command.
 
