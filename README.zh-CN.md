@@ -20,9 +20,9 @@ Ask 是基于 [Tern](https://stencil.so/tern) **Carly** 工作流的社区插件
 4. 核对执行模式、目标、目录和命令，点「允许一次」执行，或点「拒绝」跳过。
 5. 命令输出默认收起。点击正在运行的命令查看实时输出，再点一次收起。对话空闲时按 **Esc** 返回终端。
 
-**修改快捷键**可以在**设置 → 键盘**里搜索 **Ask**。macOS 上的 ⌘Enter 已有多个 Tern 内置动作。想复用这个键时，保留内置动作的优先级，把 `plugin.ssh-ask.ask` 追加到该键的动作列表末尾。Ask 不再拦截 `?`，Carly 原有快捷键保持不变。
+**修改快捷键**可以在**设置 → 键盘**里搜索 **Ask**。macOS 上的 ⌘Enter 已有多个 Tern 内置动作。想复用这个键时，保留内置动作的优先级，把 `plugin.tern-ask.ask` 追加到该键的动作列表末尾。Ask 不再拦截 `?`，Carly 原有快捷键保持不变。
 
-**从 SSH Ask 升级**时，先关闭打开的插件对话，再给安装命令加上 `--force`。Ask 保留插件 ID `ssh-ask`，支持直接覆盖升级，并兼容已有的快捷键。
+**从 SSH Ask 升级**时，Ask 使用新的插件 ID `tern-ask`。先关闭旧插件打开的对话，执行 `tern plugin remove ssh-ask` 卸载旧版，再用上面的安装命令安装 Ask。如果曾自定义快捷键，请将其绑定到新动作 `plugin.tern-ask.ask`。此后升级时，先关闭打开的 Ask 对话，再给安装命令加上 `--force` 即可。
 
 ## 命令会在哪里执行
 
@@ -40,7 +40,7 @@ Ask 通过 `tern process` 检查原窗格的前台进程。在 macOS 和 Linux �
 
 ![Ask 使用本机 omp 和 Carly 配置的模型。审批后，命令在本机进程或独立的 SSH 通道运行。目标不明时只能对话。](docs/architecture.zh-CN.svg)
 
-- **Tern 和 Carly** 提供对话界面和模型设置。Carly 也可以通过 Lua 工具调用 `await(plugins["ssh-ask"].open())` 打开空白对话。打开对话不会授予执行权限。Carly 的主对话和通用工具与 Ask 相互独立。
+- **Tern 和 Carly** 提供对话界面和模型设置。Carly 也可以通过 Lua 工具调用 `await(plugins["tern-ask"].open())` 打开空白对话。打开对话不会授予执行权限。Carly 的主对话和通用工具与 Ask 相互独立。
 - **本机 omp** 通过 RPC 与插件通信，管理对话并调用你配置的本地或托管模型服务。Ask 关闭 omp 内置工具。在可执行模式下，模型通过唯一的 `terminal_exec` 工具提交脚本，执行目标和审批由插件控制。
 - **审批通过后**，插件再次核对来源终端及已识别的进程身份，通过标准输入向独立进程发送脚本。输出实时显示在对话里，模型收到限制长度后的结果和退出码。插件不会向前台 Shell 键入命令。
 
@@ -73,7 +73,7 @@ Ask 使用 `ssh -tt` 并设置 `ControlMaster=no`。如果 `ControlPath` 或显�
 
 已在 macOS、Tern 1.0.1 和 omp 19.8.9 上测试。Tern 需能通过 PATH 找到支持 RPC 宿主工具的 `omp`。本机执行在 macOS 和 Linux 上使用 `/usr/bin/script` 与 POSIX `sh`，在 Windows 上使用 Windows PowerShell 5.1。SSH 模式需要 OpenSSH。Windows 和 Linux 目前只做过模拟测试。
 
-从源码安装可用 `tern plugin install "$PWD"`，卸载可用 `tern plugin remove ssh-ask`。界面跟随 Tern 的语言设置，支持英文和简体中文。
+从源码安装可用 `tern plugin install "$PWD"`，卸载可用 `tern plugin remove tern-ask`。界面跟随 Tern 的语言设置，支持英文和简体中文。
 
 在仓库根目录使用 Lua 5.4 和 POSIX Shell 运行离线测试。
 

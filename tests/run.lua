@@ -82,7 +82,7 @@ mock.process = {spawn = function(argv, opts)
     eq(argv[#argv-1],"fixture")
     eq(opts.split,"lines")
     eq(opts.env.SSH_ASKPASS_REQUIRE,"never")
-    proc={opts=opts, writes={}, argv=argv, ready=assert(argv[#argv]:match("sshask_%x+:READY"))}
+    proc={opts=opts, writes={}, argv=argv, ready=assert(argv[#argv]:match("ternask_%x+:READY"))}
     function proc:write(line) assert(not self.killed); table.insert(self.writes,line) end
     function proc:kill() self.killed=true end
     jobs[#jobs+1]=proc
@@ -113,7 +113,7 @@ function cx.session:read(id,opts)
     return {lines=buffer or {"test$ ssh fixture","used 73%",prompt}}
 end
 function cx:new_block(kind,args,how)
-    eq(how,"over");eq(kind,"ssh-ask.chat")
+    eq(how,"over");eq(kind,"tern-ask.chat")
     chat={kind="plugin"};focus=90;return focus
 end
 function cx:run(id,text) table.insert(sent,{id,text}) end
@@ -170,7 +170,7 @@ end
 local function ready(script)
     eq(view.phase,"running");eq(#proc.writes,0)
     proc.opts.stdout("Login banner",cx)
-    proc.opts.stdout("sshask_0000:READY",cx)
+    proc.opts.stdout("ternask_0000:READY",cx)
     eq(#proc.writes,0)
     proc.opts.stdout(proc.ready,cx)
     eq(#proc.writes,1);eq(proc.writes[1],remote.payload(script))

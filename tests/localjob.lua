@@ -1,5 +1,5 @@
 -- Offline transport tests. Only process doubles are used, even for Windows.
-local marker, script = "sshask_1234ab", "echo '项目 42'\necho done"
+local marker, script = "ternask_1234ab", "echo '项目 42'\necho done"
 local tag = marker .. ":READY"
 local tern = {runtime = {}, process = {}, base64 = {}}
 local saved, timer, kill, calls
@@ -51,7 +51,7 @@ local function start(platform)
     })
     assert(saved.opts.cwd == cwd and #saved.writes == 0)
     assert(not j:interrupt() and not calls.started)
-    saved.opts.stdout("sshask_9999:READY")
+    saved.opts.stdout("ternask_9999:READY")
     saved.opts.stderr(tag)
     assert(#saved.writes == 0 and not calls.started)
     return j

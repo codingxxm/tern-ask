@@ -1,7 +1,7 @@
 schema = 1
-id = "ssh-ask"
+id = "tern-ask"
 name = "Ask"
-version = "4.0.1"
+version = "5.0.0"
 icon = "sparkle"
 description = "Ask about any terminal in Tern. Use Carly’s model, review local or SSH commands and follow the results in chat."
 locales = "locales"

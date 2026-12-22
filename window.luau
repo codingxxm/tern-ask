@@ -215,7 +215,7 @@ local function execute(s, cx)
             halt(s, n, t("ssh_changed"), true)
             return
         end
-        local marker = "sshask_" .. nonce()
+        local marker = "ternask_" .. nonce()
         local ok, job
         if s.mode == "local" then
             ok, job = pcall(localjob.start, call.context.dir, call.row.command, marker, handlers)
@@ -474,7 +474,7 @@ local function open(cx, source, call)
         if n.session:focused() ~= source.pane or not remote.terminal(pane)
             or remote.running(pane) ~= source.line then return finish(false) end
         local token = nonce()
-        local id = n:new_block("ssh-ask.chat", {token}, "over")
+        local id = n:new_block("tern-ask.chat", {token}, "over")
         if not id then n:toast("error", t("chat_not_ready")); return finish(false) end
         local s = {chat = id, token = token, source = source, rows = tern.json.array({}), toolNumber = 0,
             phase = "idle", start = tern.now()}

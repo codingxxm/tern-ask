@@ -30,7 +30,7 @@ function M.context(lines, command)
     for i = #lines, first, -1 do
         local line = lines[i]
         if (command ~= "" and line:find(command, 1, true))
-            or line:find("%f[%a]ssh%s+") or line:find("sshask_%x+") then
+            or line:find("%f[%a]ssh%s+") or line:find("ternask_%x+") then
             first = i + 1
             break
         end
@@ -94,7 +94,7 @@ end
 
 -- Read the directory as data. READY means the requested cd succeeded.
 function M.bootstrap(marker, withContext)
-    assert(marker:match("^sshask_[0-9a-f]+$"))
+    assert(marker:match("^ternask_[0-9a-f]+$"))
     -- A canonical PTY on macOS drops long lines, including their newline.
     -- Let read -r handle framing and keep terminal Ctrl+C delivery enabled.
     local setup = [=[stty -echo -icanon min 1 time 0 isig intr "^C" || exit 126; ]=]

@@ -2,7 +2,7 @@
 package.loaded["./i18n"] = function(k) return k end
 local remote = dofile("remote.luau")
 local context = dofile("context.luau")
-local marker = "sshask_0123456789abcdef"
+local marker = "ternask_0123456789abcdef"
 local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local function frame(name) return "\n" .. marker .. ":" .. name .. "\n" end
 

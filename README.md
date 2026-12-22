@@ -20,9 +20,9 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
 4. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
 5. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
 
-**Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Tern already assigns Cmd+Enter to several built-in actions. If you use that chord, keep the built-in actions first and append `plugin.ssh-ask.ask` as the last action in the binding. Ask leaves `?` and Carly’s own shortcut alone.
+**Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Tern already assigns Cmd+Enter to several built-in actions. If you use that chord, keep the built-in actions first and append `plugin.tern-ask.ask` as the last action in the binding. Ask leaves `?` and Carly’s own shortcut alone.
 
-**Upgrading from SSH Ask** — Close any open plugin chats and add `--force` to the install command. Ask retains the plugin ID `ssh-ask` for in-place upgrades and existing keyboard bindings.
+**Upgrading from SSH Ask** — Ask uses the plugin ID `tern-ask`. Close any open chats from SSH Ask, remove the old plugin with `tern plugin remove ssh-ask`, then install Ask from the repository using the command above. If you customized the shortcut, bind it to the new action `plugin.tern-ask.ask`. For subsequent upgrades, close open Ask chats and add `--force` to the install command.
 
 ## Where commands run
 
@@ -40,7 +40,7 @@ If automatic detection fails in a locally hosted pane, enter **`/ssh work`** or 
 
 ![Ask uses local omp and Carly’s configured model. Approved scripts run in a local process or a private SSH channel. An unknown target allows chat only.](docs/architecture.svg)
 
-- **Tern and Carly** provide the UI and model setting. Carly’s Lua tool can open an empty chat with `await(plugins["ssh-ask"].open())`. Opening it grants no permissions. Carly’s main conversation and general tools stay separate.
+- **Tern and Carly** provide the UI and model setting. Carly’s Lua tool can open an empty chat with `await(plugins["tern-ask"].open())`. Opening it grants no permissions. Carly’s main conversation and general tools stay separate.
 - **Local omp** manages the conversation over RPC and talks to the configured model service, which may run locally or remotely. Ask disables omp’s built-in tools. In execution modes the model can propose a script through one tool, `terminal_exec`. The plugin controls the destination and approval.
 - **After approval**, the plugin checks the source terminal and any detected process identity again. It sends the script over standard input to a private process, streams output to the chat and returns a bounded result and exit status to the model. No commands are typed into the foreground shell.
 
@@ -73,7 +73,7 @@ The target is the **original login host**. Nested SSH, containers, privilege cha
 
 Tested on macOS with Tern 1.0.1 and omp 19.8.9. Tern needs `omp` with RPC host-tool support on its PATH. Local commands use `/usr/bin/script` and POSIX `sh` on macOS and Linux, or Windows PowerShell 5.1 on Windows. SSH requires OpenSSH. Windows and Linux have simulated tests only.
 
-Install a checkout with `tern plugin install "$PWD"`. Uninstall with `tern plugin remove ssh-ask`. The interface follows Tern’s locale, with English and Simplified Chinese catalogs.
+Install a checkout with `tern plugin install "$PWD"`. Uninstall with `tern plugin remove tern-ask`. The interface follows Tern’s locale, with English and Simplified Chinese catalogs.
 
 Run the offline tests from the repository root with Lua 5.4 and a POSIX shell.
 

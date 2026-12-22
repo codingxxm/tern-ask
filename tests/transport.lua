@@ -1,7 +1,7 @@
 dofile("tests/catalog.lua")
 -- Run with Lua 5.4 from the plugin directory. Only local sh and fixed fixtures.
 local remote = dofile("remote.luau")
-local marker = "sshask_0123456789abcdef"
+local marker = "ternask_0123456789abcdef"
 local passed = 0
 
 local function quote(s)

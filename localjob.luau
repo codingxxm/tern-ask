@@ -14,7 +14,7 @@ local function launch(platform, cwd, script, marker)
     assert(type(cwd) == "string" and not cwd:find("%c"))
     if platform == "windows" then
         assert(cwd:match("^%a:[/\\]") or cwd:match("^\\\\[^\\]+\\[^\\]+"))
-        assert(marker:match("^sshask_[0-9a-f]+$"))
+        assert(marker:match("^ternask_[0-9a-f]+$"))
         -- Windows PowerShell reads the ASCII envelope from a pipe. Decode the
         -- script explicitly so the active Windows code page cannot change it.
         local boot = [=[
