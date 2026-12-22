@@ -1,0 +1,22 @@
+schema = 1
+id = "ssh-ask"
+name = "SSH Ask"
+version = "3.3.0"
+icon = "sparkle"
+description = "Press ? at an SSH prompt to chat using Carly’s model in Tern. Approve background commands individually or for the session."
+locales = "locales"
+default_locale = "en"
+window = "window.luau"
+host = "host.luau"
+
+[[blocks]]
+id = "chat"
+title = "SSH Ask"
+icon = "sparkle"
+palette = false
+
+[l10n.zh]
+description = "在 SSH 提示符按 ? 提问，沿用 Tern 中 Carly 的模型设置。后台命令可逐条确认或授权本次对话。"
+
+[l10n.zh.blocks.chat]
+title = "SSH Ask"
