@@ -1,9 +1,9 @@
 schema = 1
 id = "ssh-ask"
-name = "SSH Ask"
-version = "3.3.0"
+name = "Ask"
+version = "4.0.0"
 icon = "sparkle"
-description = "Press ? at an SSH prompt to chat using Carly’s model in Tern. Approve background commands individually or for the session."
+description = "Ask about any terminal in Tern. Use Carly’s model, review local or SSH commands and follow the results in chat."
 locales = "locales"
 default_locale = "en"
 window = "window.luau"
@@ -11,12 +11,12 @@ host = "host.luau"
 
 [[blocks]]
 id = "chat"
-title = "SSH Ask"
+title = "Ask"
 icon = "sparkle"
 palette = false
 
 [l10n.zh]
-description = "在 SSH 提示符按 ? 提问，沿用 Tern 中 Carly 的模型设置。后台命令可逐条确认或授权本次对话。"
+description = "在 Tern 的本机或 SSH 终端里提问，沿用 Carly 的模型设置。在对话里审批后台命令并查看结果。"
 
 [l10n.zh.blocks.chat]
-title = "SSH Ask"
+title = "Ask"

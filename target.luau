@@ -91,7 +91,7 @@ function M.parse(line)
     local i, args, target = 1, {}, nil
     if tokens[i] == "command" or tokens[i] == "exec" then i = i + 1 end
     if tokens[i] == "tern" and tokens[i+1] == "ssh" then i = i + 1 end
-    if tokens[i] ~= "ssh" and tokens[i] ~= "/usr/bin/ssh" then
+    if tokens[i] ~= "ssh" and tokens[i] ~= "ssh.exe" and tokens[i] ~= "/usr/bin/ssh" then
         return nil, t("target_launcher")
     end
     i = i + 1
@@ -129,7 +129,31 @@ function M.parse(line)
         end
     end
     if not target then return nil, t("target_missing") end
-    return {host = target, args = args}
+    return {kind = "ssh", host = target, args = args}
+end
+
+-- Tern's ssh integration can insert its own mux flags and SendEnv.
+-- Keep the existing socket, never replay settings that could create a master.
+function M.fromArgv(argv)
+    if type(argv) ~= "table" or #argv < 2 or type(argv[1]) ~= "string" then return nil end
+    local program = argv[1]:lower():gsub("\\", "/")
+    if program ~= "ssh" and program ~= "/usr/bin/ssh" and program ~= "ssh.exe"
+        and not program:match("^%a:/windows/system32/openssh/ssh%.exe$") then return nil end
+    local parts = {"ssh"}
+    local i = 2
+    while i <= #argv do
+        local a, v = argv[i], argv[i+1]
+        if type(a) ~= "string" or a == "" or a:find("['\"%c]") then return nil end
+        local key = a == "-o" and type(v) == "string" and v:match("^(%a+)[ =]")
+        if key and (key:lower() == "controlmaster" or key:lower() == "controlpersist"
+            or key:lower() == "sendenv") then
+            i = i + 2
+        else
+            table.insert(parts, "'" .. a .. "'")
+            i = i + 1
+        end
+    end
+    return M.parse(table.concat(parts, " "))
 end
 
 return M

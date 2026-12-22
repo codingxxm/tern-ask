@@ -6,7 +6,7 @@ local marker = "sshask_0123456789abcdef"
 local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local function frame(name) return "\n" .. marker .. ":" .. name .. "\n" end
 
-local shell, n = remote.bootstrap(marker, true):gsub('stty %-echo isig intr "%^C"', "true", 1)
+local shell, n = remote.bootstrap(marker, true):gsub('stty %-echo %-icanon min 1 time 0 isig intr "%^C"', "true", 1)
 assert(n == 1)
 local tmp = assert(io.popen('d=$(mktemp -d /tmp/sshask-context.XXXXXXXX) && cd "$d" && pwd -P'))
 local root = assert(tmp:read("l"))

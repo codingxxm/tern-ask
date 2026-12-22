@@ -2,6 +2,8 @@ local tern = require("tern")
 local remote = require("./remote")
 local rpc = require("./rpc")
 local target = require("./target")
+local routing = require("./routing")
+local localjob = require("./localjob")
 local background = require("./background")
 local context = require("./context")
 local t = require("./i18n")
@@ -16,23 +18,28 @@ end
 local function snapshot(cx, id)
     if not id then return nil end
     local pane = cx.session:pane(id)
-    if not remote.isSSH(pane) then return nil end
+    if not remote.terminal(pane) then return nil end
     local data = cx.session:read(id, {scrollback = false, lines = 60, max_chars = 8000})
-    if not data or type(data.lines) ~= "table" then return nil end
+    if not data or type(data.lines) ~= "table" then data = {lines = {}} end
     local running = type(pane.running) == "table" and pane.running or {}
     return {
+        program = pane.program, promptReady = pane.at_prompt == true, busy = pane.busy == true,
         pane = id, cwd = pane.cwd, line = remote.running(pane), ms = running.ms or 0,
         prompt = data.lines[#data.lines] or "", lines = data.lines,
     }
 end
 
--- The source pane identifies the login. The transcript and the model never
--- choose the host. No remote tool writes to the interactive terminal.
+-- Never change the execution target under an existing approval.
 local function current(s, cx)
     if s.dead or s.phase == "lost" or not cx then return false end
-    local pane = cx.session:pane(s.source.pane)
-    return remote.isSSH(pane) and remote.running(pane) == s.source.line
-        and (type(pane.running) == "table" and pane.running.ms or 0) >= s.source.ms
+    local source = s.source
+    local pane = cx.session:pane(source.pane)
+    if not remote.terminal(pane) then return false end
+    if s.mode == "chat" then return true end
+    if not routing.owned(cx, source.pane) or pane.program ~= source.program then return false end
+    if s.mode == "local" and (pane.busy or not pane.at_prompt or pane.cwd ~= source.cwd) then return false end
+    return remote.running(pane) == source.line
+        and (type(pane.running) == "table" and pane.running.ms or 0) >= source.ms
 end
 
 local function stop(s)
@@ -56,7 +63,7 @@ end
 
 local function contextView(s)
     if not s.destination then return nil end
-    return {dir = s.context.dir, manual = s.overrides.dir ~= nil}
+    return {dir = s.context.dir, manual = s.overrides.dir ~= nil, localPane = s.mode == "local"}
 end
 
 local listen
@@ -75,7 +82,7 @@ local function paint(s, cx)
     end
     cx.hosts:send("local", {
         op = "view", token = s.token, rows = s.rows, phase = s.phase,
-        target = s.target, context = contextView(s), auto = s.auto, ticket = s.call and s.call.ticket or s.offer,
+        mode = s.mode, target = s.target, context = contextView(s), auto = s.auto, ticket = s.call and s.call.ticket or s.offer,
         elapsed = s.call and s.call.elapsed, canInterrupt = s.call and s.call.canInterrupt,
         interrupting = s.call and s.call.interrupting,
     }):next(function(reply, err, nextCx)
@@ -179,7 +186,7 @@ local function execute(s, cx)
         table.insert(s.rows, {kind = "notice", text = message})
         finishTool(s, n, "error", message .. t("chat_no_retry"))
     end
-    local ok, job = pcall(background.start, s.destination, s.source.cwd, call.row.command, "sshask_" .. nonce(), {
+    local handlers = {
         valid = function(n) return active() and current(s, n) end,
         started = function(n)
             if not active() then return end
@@ -199,11 +206,26 @@ local function execute(s, cx)
             finishTool(s, n, status, text, code)
         end,
         error = failed,
-    }, call.context)
-    if not ok then failed(t("ssh_start"), cx); return end
-    call.job = job
+    }
     paint(s, cx)
     tick(s, call)
+    routing.verify(s.source, s.destination, cx, function(verified, n)
+        if not active() then return end
+        if not verified or not current(s, n) or (not s.auto and n.session:focused() ~= s.chat) then
+            halt(s, n, t("ssh_changed"), true)
+            return
+        end
+        local marker = "sshask_" .. nonce()
+        local ok, job
+        if s.mode == "local" then
+            ok, job = pcall(localjob.start, call.context.dir, call.row.command, marker, handlers)
+        else
+            ok, job = pcall(background.start, s.destination, s.source.cwd, call.row.command,
+                marker, handlers, call.context)
+        end
+        if not ok then failed(t(s.mode == "local" and "local_start" or "ssh_start"), n); return end
+        call.job = job
+    end)
 end
 
 local function decide(s, cx, event)
@@ -283,7 +305,7 @@ local function callbacks(s)
                 halt(s, cx, t("ssh_changed"), true)
                 return
             end
-            local row = {kind = "tool", command = script, status = "pending"}
+            local row = {kind = "tool", mode = s.mode, command = script, status = "pending"}
             table.insert(s.rows, row)
             s.call = {id = id, ticket = nonce(), row = row, context = s.context}
             if s.auto then
@@ -308,6 +330,27 @@ local function callbacks(s)
     }
 end
 
+local function location(s, prompt)
+    if s.mode == "local" then return {dir = s.overrides.dir or s.source.cwd} end
+    return context.resolve(prompt, s.overrides)
+end
+
+local function selectTarget(s, dest)
+    s.destination, s.mode = dest, dest and dest.kind or "chat"
+    s.overrides, s.auto, s.offer = {}, false, nil
+    s.context = location(s, s.source.prompt)
+    if s.mode == "local" then
+        s.target = ({macos="macOS", linux="Linux", windows="Windows"})[tern.runtime.os] or ""
+    elseif s.mode == "ssh" then
+        s.target = dest.host
+        for i, arg in ipairs(dest.args) do
+            if arg == "-p" then s.target = dest.host .. ":" .. dest.args[i+1]; break end
+        end
+    else
+        s.target = ""
+    end
+end
+
 -- These controls are local to the chat. The model cannot edit overrides.
 local function refreshContext(s, prompt, q)
     local cmd, arg = q:match("^(/%a+)%s+(.+)$")
@@ -316,15 +359,17 @@ local function refreshContext(s, prompt, q)
     if cmd == "/context" and arg == "auto" then
         s.overrides = {}
     elseif cmd == "/cwd" then
+        local localPane = s.mode == "local"
         if arg == "-" then s.overrides.dir = false
-        elseif context.validDir(arg) then s.overrides.dir = arg
-        else msg = arg and t("ctx_invalid") or t("ctx_help") end
+        elseif (localPane and context.validLocal(arg, tern.runtime.os == "windows"))
+            or (not localPane and context.validDir(arg)) then s.overrides.dir = arg
+        else msg = arg and t("ctx_invalid") or t(localPane and "ctx_local_help" or "ctx_help") end
     elseif cmd == "/context" then
-        msg = t("ctx_help")
+        msg = t(s.mode == "local" and "ctx_local_help" or "ctx_help")
     else
         cmd = nil
     end
-    local ctx = context.resolve(prompt, s.overrides)
+    local ctx = location(s, prompt)
     if ctx.dir ~= s.context.dir then
         if s.auto then table.insert(s.rows, {kind = "notice", text = t("ctx_reset")}) end
         s.auto, s.offer = false, nil
@@ -346,18 +391,37 @@ local function submit(s, text, cx)
     if q == "" then paint(s, cx); return end
     local now = current(s, cx) and snapshot(cx, s.source.pane)
     if not now then halt(s, cx, t("chat_offline"), true); return end
-    local data = {question = q, sshAvailable = s.destination ~= nil}
+    -- Explicit recovery for a wrapper whose target could not be established.
+    -- Accept one literal SSH alias/host only. No flags, paths or shell text.
+    if q == "/ssh" or q:match("^/ssh%s") then
+        local name = q:match("^/ssh%s+(%S+)$")
+        local dest = name and name:sub(1,1) ~= "-" and target.fromArgv({"ssh", name})
+        if not s.destination and dest and routing.owned(cx, now.pane) then
+            stop(s)
+            s.source = now
+            s.source.lines = nil
+            selectTarget(s, dest)
+            table.insert(s.rows, {kind="notice", text=t("manual_ssh", {host=dest.host})})
+        else
+            table.insert(s.rows, {kind="notice", text=t("manual_help")})
+        end
+        paint(s, cx)
+        return
+    end
+    local data = {question = q, mode = s.mode,
+        shell = s.mode == "local" and tern.runtime.os == "windows" and "powershell" or "sh"}
     if s.destination then
         if refreshContext(s, now.prompt, q) then paint(s, cx); return end
         local ctx = s.context
         data.context = {hasDirectory = ctx.dir ~= nil}
-        if not private and remote.context({now.prompt}, "") == now.prompt then
+        if not private and ctx.dir and remote.context({ctx.dir}, "") == ctx.dir
+            and remote.context({now.prompt}, "") == now.prompt then
             data.context.dir = ctx.dir
         end
     end
     if not s.client then
         if not private then data.screen = remote.context(now.lines, s.source.line) end
-        local ok, client = pcall(rpc.start, callbacks(s), cx.settings:get("carly.model"))
+        local ok, client = pcall(rpc.start, callbacks(s), cx.settings:get("carly.model"), s.mode)
         if not ok then halt(s, cx, t("chat_start")); return end
         s.client = client
     end
@@ -366,7 +430,7 @@ local function submit(s, text, cx)
     while #s.rows > 48 do table.remove(s.rows, 1) end
     arm(s)
     paint(s, cx)
-    if not s.client:prompt("SSH question (JSON)\n" .. tern.json.encode(data)) then
+    if not s.client:prompt("Terminal question (JSON)\n" .. tern.json.encode(data)) then
         halt(s, cx, t("chat_send"))
     end
 end
@@ -398,58 +462,49 @@ listen = function(s, cx)
         end)
 end
 
-local function open(cx, source)
+local function open(cx, source, call)
     source.lines = nil
-    local token = nonce()
-    local id = cx:new_block("ssh-ask.chat", {token}, "over")
-    if not id then cx:toast("error", t("chat_not_ready")); return false end
-    local dest, reason = target.parse(source.line)
-    local label = dest and dest.host or t("chat_only")
-    if dest then
-        for i, arg in ipairs(dest.args) do
-            if arg == "-p" then label = label .. ":" .. dest.args[i + 1]; break end
-        end
-    end
-    local s = {
-        context = context.detect(source.prompt), overrides = {},
-        chat = id, token = token, source = source, rows = tern.json.array({}),
-        phase = "idle", auto = false, destination = dest, target = label, start = tern.now(),
-    }
-    if not dest then table.insert(s.rows, {kind = "notice", text = t("chat_unavailable") .. reason}) end
-    chats[id] = s
-    paint(s, cx)
-    return true
-end
-
-local function key(cx)
-    local id = cx.session:focused()
-    local source = snapshot(cx, id)
-    if source and remote.prompt(source.prompt) then
-        open(cx, source)
-    elseif id then
-        cx:run(id, "?")
-    end
+    routing.resolve(source, cx, function(dest, n)
+        if call and call.cancelled then return end
+        local function finish(ok) if call then call:reply(ok) end end
+        local pane = n.session:pane(source.pane)
+        if n.session:focused() ~= source.pane or not remote.terminal(pane)
+            or remote.running(pane) ~= source.line then return finish(false) end
+        local token = nonce()
+        local id = n:new_block("ssh-ask.chat", {token}, "over")
+        if not id then n:toast("error", t("chat_not_ready")); return finish(false) end
+        local s = {chat = id, token = token, source = source, rows = tern.json.array({}),
+            phase = "idle", start = tern.now()}
+        selectTarget(s, dest)
+        if not dest then table.insert(s.rows, {kind = "notice", text = t("chat_unavailable")}) end
+        chats[id] = s
+        paint(s, n)
+        finish(true)
+    end)
 end
 
 local function registerAsk()
-    -- Carly can open the same native block as the shortcut. The export
-    -- accepts neither a host nor a command and grants no execution rights.
     tern.carly.export("open", {
         sig = "() -> boolean", doc = t("carly_open"),
     }, function(cx, call)
         local id = cx.session:focused()
-        if not id or not remote.isSSH(cx.session:pane(id)) then return false end
+        if not id or not remote.terminal(cx.session:pane(id)) then return false end
         -- Export callbacks run with Carly's context. Only a fresh window
         -- callback can send messages to this plugin's host half.
         tern.timer(0, function(n)
             if call.cancelled then return end
             local source = n.session:focused() == id and snapshot(n, id)
-            call:reply(source and open(n, source) or false)
+            if source then open(n, source, call) else call:reply(false) end
         end)
-        return call:wait(3000)
+        return call:wait(8000)
     end)
     tern.command({
-        id = "ask", title = t("cmd_ask"), icon = "sparkle",
+        id = "ask", title = t("cmd_ask"), description = t("cmd_description"), icon = "sparkle",
+        keys = {tern.runtime.os == "macos" and "ctrl+cmd+enter" or "ctrl+alt+a"},
+        available = function(cx)
+            local id = cx.session:focused()
+            return id ~= nil and remote.terminal(cx.session:pane(id))
+        end,
         run = function(cx)
             local source = snapshot(cx, cx.session:focused())
             if source then open(cx, source) else cx:toast("info", t("cmd_select")) end
@@ -457,22 +512,13 @@ local function registerAsk()
     })
 end
 
-local bound, locale
-local function sync(cx)
+local locale
+local function sync()
     local language = tern.i18n.locale()
     if locale ~= language then
-        locale, bound = language, nil
+        locale = language
         registerAsk()
     end
-    local id = cx.session:focused()
-    local enabled = id ~= nil and remote.isSSH(cx.session:pane(id))
-    if enabled == bound then return end
-    bound = enabled
-    tern.command({
-        id = "question", title = t("cmd_question"), icon = "sparkle",
-        keys = enabled and {"?", "shift+?"} or {}, available = function() return false end,
-        run = key,
-    })
 end
 tern.on("window_start", sync)
 for _, name in ipairs({"focus", "command_started", "command_finished", "pane_closed", "title"}) do
@@ -480,7 +526,7 @@ for _, name in ipairs({"focus", "command_started", "command_finished", "pane_clo
         if name == "pane_closed" and chats[ev.pane] then close(chats[ev.pane]) end
         if name == "command_started" or name == "command_finished" or name == "pane_closed" then
             for _, s in pairs(chats) do
-                if s.source.pane == ev.pane then
+                if s.source.pane == ev.pane and (s.mode ~= "chat" or name == "pane_closed") then
                     halt(s, cx, t("chat_end"), true)
                 end
             end

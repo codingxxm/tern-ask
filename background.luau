@@ -7,7 +7,8 @@ local t = require("./i18n")
 local M = {}
 
 function M.argv(target, marker, withContext)
-    local args = {"/usr/bin/ssh", "-tt", "-a", "-x", "-e", "none",
+    local binary = tern.runtime.os == "windows" and "ssh.exe" or "/usr/bin/ssh"
+    local args = {binary, "-tt", "-a", "-x", "-e", "none",
         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "ControlMaster=no", "-o", "ClearAllForwardings=yes",
         "-o", "PermitLocalCommand=no", "-o", "UpdateHostKeys=no",

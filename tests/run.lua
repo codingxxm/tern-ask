@@ -7,22 +7,10 @@ local function eq(got, expected)
     assert(got == expected, ("expected %s, got %s"):format(tostring(expected), tostring(got)))
 end
 
-for _, line in ipairs({"ssh example", "ssh -J jump user@example", "command ssh host",
-                       "/usr/bin/ssh foo", "tern ssh -p 22 host", "exec ssh name"}) do
-    eq(remote.isSSH({kind = "terminal", running = {line = line}}), true)
-end
-for _, line in ipairs({"echo ssh test", "ssh-keygen", "ssh-add -l", "scp a b", "tern ask hello"}) do
-    eq(remote.isSSH({kind = "terminal", running = {line = line}}), false)
-end
-eq(remote.isSSH({kind = "terminal", program = "ssh", exited = 0}), false)
-eq(remote.isSSH({kind = "agent", program = "ssh"}), false)
-for _, line in ipairs({"dev@vm:~$ ", "[root@vm etc]#", "❯", "%", "work ›", "➜  src git:(main)", "➜  ~", "λ"}) do
-    eq(remote.prompt(line), true)
-end
-for _, line in ipairs({"", "Password:", "dev@vm:~$ curl https://a", "vm$ echo $", "vm$ echo >",
-                      "dev@vm:~$ cat", "dev@vm:~$ cat foo", "vm$ sudo", "[sudo] password for dev:"}) do
-    eq(remote.prompt(line), false)
-end
+eq(remote.terminal({kind="terminal",program="zsh"}),true)
+eq(remote.terminal({kind="terminal",program="ssh",exited=0}),false)
+eq(remote.terminal({kind="agent",program="ssh"}),false)
+eq(remote.terminal(nil),false)
 for _, cmd in ipairs({"", " ", "echo ok\r", "ls\0", "ls\27[A",
                       "a\226\128\174b", "a\226\128\168b", "ls\127", string.rep("z",3585)}) do
     eq(remote.prepare(cmd), nil)
@@ -44,6 +32,8 @@ eq(remote.context(many,""):match("^line%d+"), "line25")
 for i=1,40 do many[i]=string.rep("x ",210) end
 eq(#remote.context(many, "") <= 4096, true)
 
+eq(remote.context({"/work/task-one"},""),"/work/task-one")
+eq(remote.context({"key=sk-test"},""),"[已隐藏]")
 local append, output = remote.collector()
 append("hello");append("Authorization: test");append("-----BEGIN OPENSSH PRIVATE KEY-----")
 append("partial");append("-----END OPENSSH PRIVATE KEY-----");append("\27[31mOK\27[0m")
@@ -59,6 +49,7 @@ local prompt = "tester@fixture:~$"
 local timers,clock,client,request,view,receive = {},0
 local openFromCarly, preference, startedWith
 local mock = {
+    runtime={os="macos"},
     carly = {export=function(id, info, fn)
         eq(id, "open");eq(info.sig, "() -> boolean")
         openFromCarly = fn
@@ -79,12 +70,11 @@ local rpc={start=function(cb, model)
     startedWith=model
     events=cb
     client={stop=function(self)self.stopped=true end,
-        prompt=function(_,q) return q=="SSH question (JSON)\njson" end,
+        prompt=function(_,q) return q=="Terminal question (JSON)\njson" end,
         result=function(self,id,text,err)self.out={id,text,err} end}
     return client
 end}
--- Use the actual SSH transport against a process double. The foreground
--- window may only receive a literal '?' when the key is passed through.
+-- Use the real SSH transport against a process double. No foreground writes.
 local jobs, proc = {}, nil
 mock.process = {spawn = function(argv, opts)
     eq(argv[1],"/usr/bin/ssh")
@@ -103,6 +93,17 @@ local transport=assert(loadfile("background.luau","t",setmetatable({require=func
 end},{__index=_G})))()
 local target=dofile('target.luau')
 local cx={session={},hosts={},layout={},settings={}}
+function cx.hosts:list() return {{kind="local",panes={42}}} end
+local localLaunch
+local localjob={start=function(cwd,script,_,handlers)
+    localLaunch={cwd=cwd,script=script}
+    assert(handlers.valid(cx))
+    return {detach=function() end}
+end}
+mock.process.run=function(_,_,cb) cb({status=1},cx) end
+local routing=assert(loadfile("routing.luau","t",setmetatable({require=function(m)
+    return assert(({tern=mock,["./target"]=target})[m])
+end},{__index=_G})))()
 function cx.settings:get(key) eq(key,"carly.model");return preference end
 function cx.session:focused() return focus end
 function cx.session:pane(id) if id==42 then return pane else return chat end end
@@ -115,7 +116,7 @@ function cx:new_block(kind,args,how)
     eq(how,"over");eq(kind,"ssh-ask.chat")
     chat={kind="plugin"};focus=90;return focus
 end
-function cx:run(id,text) eq(id,42); eq(text,"?");table.insert(sent,text) end
+function cx:run(id,text) table.insert(sent,{id,text}) end
 function cx:toast(level, text) eq(level, "warning") end
 function cx.layout:close(id)eq(id,90);focus=42;chat=nil end
 function cx.hosts:send(host,d)
@@ -129,17 +130,19 @@ local function event(op,text,ticket)
     receive({op=op,text=text,ticket=ticket},nil,cx)
 end
 local env = setmetatable({require=function(m)
-    return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./background"]=transport})[m])
+    return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob})[m])
 end},{__index=_G})
 assert(loadfile("window.luau","t",env))()
 hooks.window_start(cx)
-eq(openFromCarly(cx),false)
-eq(#calls.question.keys,0)
+eq(calls.question,nil)
+eq(calls.ask.keys[1],"ctrl+cmd+enter")
+eq(calls.ask.available(cx),true)
+pane.kind="plugin";eq(openFromCarly(cx),false);pane.kind="terminal"
 pane={kind="terminal",program="ssh",running={line="ssh fixture",ms=1000}}
 hooks.command_started({pane=42},cx)
-eq(calls.question.keys[1],"?")
+eq(calls.question,nil)
 preference="provider/example"
-local exportCall={wait=function(_,ms) eq(ms,3000);return "waiting" end,
+local exportCall={wait=function(_,ms) eq(ms,8000);return "waiting" end,
     reply=function(self,value) self.result=value end}
 eq(openFromCarly(cx,exportCall),"waiting")
 focus=43
@@ -155,11 +158,11 @@ eq(startedWith,preference);eq(request.screen,nil);eq(#jobs,0)
 event("close")
 preference=nil
 prompt="test$ curl https://example.com"
-calls.question.run(cx)
-eq(table.remove(sent),"?")
+calls.ask.run(cx)
+eq(view.mode,"ssh");eq(#sent,0);event("close")
 local function question(q, ps1)
     prompt=ps1 or "dev@fixture$";pane.running.ms=1000
-    calls.question.run(cx)
+    calls.ask.run(cx)
     eq(view.phase,"idle");eq(view.auto,false)
     event("ask",q or "uname")
     eq(view.phase,"working")
@@ -183,7 +186,7 @@ end
 question()
 eq(startedWith,nil)
 eq(request.screen,"used 73%\ndev@fixture$")
-eq(request.sshAvailable,true)
+eq(request.mode,"ssh");eq(request.shell,"sh")
 events.text("正在",cx);events.text("检查",cx);timers[40].f(cx)
 eq(view.rows[#view.rows].text,"正在检查")
 events.tool("t","uname -s",cx)
@@ -412,12 +415,48 @@ eq(#sent,0);event("close")
 
 pane.running.line="ssh fixture && echo test"
 question()
-eq(request.sshAvailable,false)
+eq(request.mode,"chat");eq(view.ticket,nil);eq(view.target,"")
 local n=#jobs
 events.tool("t","pwd",cx)
 eq(#jobs,n);eq(#sent,0);eq(client.out[3],true)
 event("close")
 pane={kind="terminal",program="zsh"}
 hooks.command_finished({pane=42},cx)
-eq(#calls.question.keys,0)
+eq(calls.question,nil)
+-- An ambiguous launcher is never a reason to run a command locally.
+pane.running={line="unknown helper",ms=1000}
+calls.ask.run(cx);eq(view.mode,"chat")
+event("ask","/ssh -F");eq(view.mode,"chat")
+event("ask","/ssh fixture");eq(view.mode,"ssh");eq(view.auto,false)
+event("ask","!pwd");eq(request.mode,"ssh");eq(request.screen,nil)
+events.tool("manual","pwd",cx);eq(view.phase,"approval")
+event("deny",nil,view.ticket);event("close")
+pane={kind="terminal",program="/bin/zsh",at_prompt=true,busy=false,cwd="/tmp/work space"}
+prompt="(venv) user@host:/remote$ unfinished command"
+calls.ask.run(cx)
+eq(view.mode,"local");eq(view.context.dir,pane.cwd);eq(view.target,"macOS")
+event("ask","!private");eq(request.mode,"local");eq(request.screen,nil);eq(request.context.dir,nil)
+events.tool("t","pwd",cx);eq(view.phase,"approval");eq(view.rows[#view.rows].mode,"local")
+eq(localLaunch,nil);event("approve",nil,view.ticket)
+eq(localLaunch.cwd,pane.cwd);eq(localLaunch.script,"pwd");eq(#jobs,n)
+event("close");localLaunch=nil
+calls.ask.run(cx)
+event("ask","/cwd /tmp/example")
+event("ask","pwd");eq(request.context.dir,"/tmp/example")
+events.tool("t","pwd",cx)
+pane.busy=true
+event("approve",nil,view.ticket);eq(view.phase,"lost");eq(localLaunch,nil)
+event("close")
+calls.ask.run(cx);eq(view.mode,"chat");eq(view.ticket,nil)
+event("close");eq(#sent,0)
+focus=nil
+eq(calls.ask.available(cx),false)
+for _,platform in ipairs({"windows","linux"}) do
+    mock.runtime.os=platform
+    assert(loadfile("window.luau","t",env))()
+    hooks.window_start(cx)
+    eq(calls.ask.keys[1],"ctrl+alt+a")
+    eq(#calls.ask.keys,1)
+    eq(calls.question,nil)
+end
 print(count.." checks passed")

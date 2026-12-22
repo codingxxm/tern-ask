@@ -18,6 +18,14 @@ function M.validDir(s)
     return s == "~" or s:sub(1, 2) == "~/" or s:sub(1, 1) == "/"
 end
 
+function M.validLocal(s, windows)
+    if not safe(s) then return false end
+    if windows then
+        return s:match("^%a:[/\\]") ~= nil and not (s:gsub("\\", "/") .. "/"):find("/../", 1, true)
+    end
+    return s:sub(1, 1) == "/" and M.validDir(s)
+end
+
 function M.detect(prompt)
     local ctx = {}
     if type(prompt) ~= "string" or prompt:find("%c") or not safe(prompt:gsub("[$#%%>] *$", "")) then return ctx end
@@ -50,7 +58,7 @@ end
 
 -- Format in the host VM so an open dock follows language changes.
 function M.label(ctx, t)
-    local mode = ctx.manual and "ctx_manual" or ctx.dir and "ctx_guess" or "ctx_unknown"
+    local mode = ctx.manual and "ctx_manual" or ctx.localPane and "ctx_local" or ctx.dir and "ctx_guess" or "ctx_unknown"
     return t("ctx_label", {
         mode = t(mode), dir = ctx.dir or t("ctx_login"),
     })

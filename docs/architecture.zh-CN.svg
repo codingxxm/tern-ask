@@ -1,61 +1,81 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="808" viewBox="0 0 1240 808" role="img" aria-labelledby="title desc">
-<title id="title">SSH Ask · Agent 在哪里运行</title>
-<desc id="desc">本机的 omp Agent 使用 Carly 选定的模型。经授权的脚本在独立的 SSH 通道执行，OpenSSH 可复用已有连接。</desc>
-<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans CJK SC",Arial,sans-serif;fill:#192f40}.title{font-size:25px;font-weight:650}.body{font-size:20px;fill:#405869}.zone{font-size:18px;font-weight:700;letter-spacing:1.5px;fill:#315569}.note{font-size:17px;font-weight:600;fill:#416376}.green{fill:#007663}.blue{fill:#4258ac}.solo{font-size:21px;font-weight:600}.mono{font-family:Menlo,Consolas,monospace;font-size:18px;fill:#007663}</style>
-<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="#557486" stroke-width="1.7" stroke-linejoin="round"/></marker></defs>
-<rect x="0" y="0" width="1240" height="808" fill="#fbfcfe" stroke="none" stroke-width="1.6" rx="22"/>
-<rect x="20" y="20" width="778" height="768" fill="#eff6f8" stroke="#d5e3ea" stroke-width="1.6" rx="20"/>
-<rect x="866" y="20" width="354" height="243" fill="#f0f0fb" stroke="#d8dafa" stroke-width="1.6" rx="20"/>
-<rect x="866" y="314" width="354" height="474" fill="#edf8f4" stroke="#cce8df" stroke-width="1.6" rx="20"/>
-<rect x="48" y="51" width="12" height="12" fill="#315569" stroke="none" stroke-width="1.6" rx="3"/>
-<text x="72" y="65" class="zone " text-anchor="start">本机</text>
-<rect x="893" y="51" width="12" height="12" fill="#536ac3" stroke="none" stroke-width="1.6" rx="3"/>
-<text x="917" y="65" class="zone blue" text-anchor="start">模型服务</text>
-<rect x="893" y="345" width="12" height="12" fill="#03876f" stroke="none" stroke-width="1.6" rx="3"/>
-<text x="917" y="359" class="zone green" text-anchor="start">SSH 服务器</text>
-<rect x="48" y="94" width="304" height="145" fill="white" stroke="#cddfe7" stroke-width="1.6" rx="15"/>
-<text x="70" y="133" class="title" text-anchor="start">Tern  /  SSH Ask</text>
-<text x="70" y="174" class="body" text-anchor="start">按 ? 或通过 Carly 打开</text>
-<text x="70" y="207" class="body" text-anchor="start">原生对话与流式回复</text>
-<rect x="464" y="94" width="304" height="145" fill="white" stroke="#cddfe7" stroke-width="1.6" rx="15"/>
-<text x="486" y="133" class="title" text-anchor="start">本地 Agent  /  omp</text>
-<text x="486" y="174" class="body" text-anchor="start">读取 Carly 的模型设置</text>
-<text x="486" y="207" class="body" text-anchor="start">独立的对话历史</text>
-<path d="M360 172H456" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="408" y="152" class="note" text-anchor="middle">RPC</text>
-<rect x="893" y="94" width="300" height="145" fill="white" stroke="#d8dafa" stroke-width="1.6" rx="15"/>
-<text x="915" y="133" class="title blue" text-anchor="start">本地或托管模型</text>
-<text x="915" y="174" class="body" text-anchor="start">接收问题和上下文</text>
-<text x="915" y="207" class="body" text-anchor="start">返回文本与工具请求</text>
-<path d="M776 172H885" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="830" y="152" class="note blue" text-anchor="middle">API</text>
-<path d="M200 247V321" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="220" y="292" class="note" text-anchor="start">确认</text>
-<path d="M616 247V321" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="636" y="292" class="mono" text-anchor="start">ssh_exec</text>
-<rect x="48" y="329" width="720" height="103" fill="white" stroke="#bfd3df" stroke-width="1.6" rx="15"/>
-<text x="70" y="370" class="title" text-anchor="start">命令审批</text>
-<text x="70" y="405" class="body" text-anchor="start">核对 SSH 目标、目录和脚本。逐条确认或仅授权本次对话。</text>
-<path d="M410 440V493" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="429" y="474" class="note" text-anchor="start">获批脚本  /  执行结果</text>
-<rect x="48" y="501" width="720" height="128" fill="white" stroke="#cddfe7" stroke-width="1.6" rx="15"/>
-<text x="70" y="538" class="title" text-anchor="start">OpenSSH  /  后台通道</text>
-<text x="70" y="575" class="body" text-anchor="start">ControlPath 匹配已有套接字 → 复用 SSH 连接</text>
-<text x="70" y="605" class="body" text-anchor="start">没有可用套接字 → 尝试单独免交互登录</text>
-<text x="894" y="408" class="solo green" text-anchor="start">标准 SSH 服务</text>
-<text x="894" y="441" class="body" text-anchor="start">远端无需安装 Agent</text>
-<rect x="893" y="501" width="300" height="128" fill="white" stroke="#bcded2" stroke-width="1.6" rx="15"/>
-<text x="915" y="538" class="title green" text-anchor="start">独立的伪终端</text>
-<text x="915" y="575" class="body" text-anchor="start">用 sh 运行脚本</text>
-<text x="915" y="605" class="body" text-anchor="start">返回输出与退出码</text>
-<path d="M776 567H885" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="830" y="547" class="note green" text-anchor="middle">SSH</text>
-<path d="M49 657H768 M894 657H1192" stroke="#c1d3d9" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 7"/>
-<rect x="48" y="684" width="460" height="78" fill="#e1eef3" stroke="none" stroke-width="1.6" rx="15"/>
-<text x="70" y="716" class="solo" text-anchor="start">你的 SSH 终端</text>
-<text x="70" y="744" class="body" text-anchor="start">保留前台的工作目录和运行环境</text>
-<rect x="893" y="684" width="300" height="78" fill="#daefe8" stroke="none" stroke-width="1.6" rx="15"/>
-<text x="915" y="731" class="solo green" text-anchor="start">前台交互式 Shell</text>
-<path d="M519 728H885" stroke="#557486" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr)" marker-start="url(#arr)"/>
-<text x="699" y="711" class="note" text-anchor="middle">原有 SSH 会话</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="864" viewBox="0 0 1280 864" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">Tern 插件 Ask · Agent 与命令在哪里运行</title>
+  <desc id="desc">Ask 使用 Tern 原生对话界面。运行在本机的 omp Agent 按 Carly 的模型设置调用模型服务。用户授权后，插件根据来源窗格在本机独立 Shell 或后台 SSH 通道执行脚本。OpenSSH 可复用已有连接或尝试免交互登录。目标不明时仅可对话，SSH 失败时不会转到本机执行。脚本不会输入原终端。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", Arial, sans-serif; fill: #172e42 }
+    .zone { font-size: 18px; font-weight: 700; letter-spacing: 1.4px; fill: #36586d }
+    .heading { font-size: 25px; font-weight: 650 }
+    .body { font-size: 20px; fill: #39546a }
+    .label { font-size: 18px; font-weight: 600; fill: #36586d }
+    .note { font-size: 19px; font-weight: 500; fill: #6c4712 }
+    .tool { font-family: Menlo, Consolas, monospace; font-size: 18px; fill: #275b72 }
+    .model { fill: #4e53aa }
+    .remote { fill: #007563 }
+    .card { fill: #fff; stroke: #c7dce7; stroke-width: 1.5 }
+    .arrow { fill: none; stroke: #587889; stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round }
+  </style>
+  <rect x="0" y="0" width="1280" height="864" rx="24" fill="#fafcff" stroke="none" stroke-width="1.5"/>
+  <rect x="16" y="16" width="850" height="744" rx="22" fill="#edf5f8" stroke="#d4e3e9" stroke-width="1.5"/>
+  <rect x="920" y="16" width="344" height="244" rx="22" fill="#f1f1ff" stroke="#d9dcfa" stroke-width="1.5"/>
+  <rect x="920" y="326" width="344" height="434" rx="22" fill="#e9f7f1" stroke="#cae6db" stroke-width="1.5"/>
+  <rect x="42" y="43" width="12" height="12" rx="3" fill="#36586d" stroke="none" stroke-width="1.5"/>
+  <text x="65" y="56" class="zone">本机桌面</text>
+  <rect x="944" y="43" width="12" height="12" rx="3" fill="#575bc8" stroke="none" stroke-width="1.5"/>
+  <text x="967" y="56" class="zone model">模型服务</text>
+  <rect x="944" y="353" width="12" height="12" rx="3" fill="#0a8a72" stroke="none" stroke-width="1.5"/>
+  <text x="967" y="366" class="zone remote">SSH 远端主机</text>
+  <rect class="card" x="42" y="80" width="336" height="154" rx="16"/>
+  <text x="64" y="123" class="heading">Tern  /  Ask</text>
+  <text x="64" y="167" class="body">用快捷键或命令面板打开对话</text>
+  <text x="64" y="201" class="body">实时查看流式回复</text>
+  <rect class="card" x="473" y="80" width="367" height="154" rx="16"/>
+  <text x="495" y="123" class="heading">本机 Agent  /  omp</text>
+  <text x="495" y="167" class="body">沿用 Carly 的模型设置</text>
+  <text x="495" y="201" class="body">独立管理对话历史</text>
+  <rect x="944" y="80" width="296" height="154" rx="16" fill="#fff" stroke="#d4d6f8" stroke-width="1.5"/>
+  <text x="964" y="123" class="heading model">本机或托管模型</text>
+  <text x="964" y="167" class="body">接收对话上下文</text>
+  <text x="964" y="201" class="body">返回文本和工具请求</text>
+  <path class="arrow" d="M389 158L462 158 M389 158l9 -7m-9 7l9 7 M462 158l-9 -7m9 7l-9 7"/>
+  <text x="426" y="139" class="label" text-anchor="middle">RPC</text>
+  <path class="arrow" d="M851 158L933 158 M851 158l9 -7m-9 7l9 7 M933 158l-9 -7m9 7l-9 7"/>
+  <text x="892" y="139" class="label model" text-anchor="middle">API</text>
+  <path class="arrow" d="M210 245L210 315 M210 245l-7 9m7 -9l7 9 M210 315l-7 -9m7 9l7 -9"/>
+  <text x="232" y="287" class="label">用户审批</text>
+  <path class="arrow" d="M656 245L656 315 M656 245l-7 9m7 -9l7 9 M656 315l-7 -9m7 9l7 -9"/>
+  <text x="677" y="287" class="tool">terminal_exec</text>
+  <rect class="card" x="42" y="326" width="798" height="143" rx="16"/>
+  <text x="64" y="367" class="heading">命令审批</text>
+  <text x="64" y="402" class="body">核对目标、目录与脚本。可逐条批准，或仅授权本次对话。</text>
+  <rect x="56" y="418" width="770" height="39" rx="9" fill="#fff5e2" stroke="none" stroke-width="1.5"/>
+  <text x="69" y="444" class="note">目标不明时仅可对话。SSH 失败时，命令不会转到本机执行。</text>
+  <path class="arrow" d="M210 481L210 545 M210 481l-7 9m7 -9l7 9 M210 545l-7 -9m7 9l7 -9"/>
+  <text x="232" y="519" class="label">本机窗格</text>
+  <path class="arrow" d="M621 481L621 545 M621 481l-7 9m7 -9l7 9 M621 545l-7 -9m7 9l7 -9"/>
+  <text x="643" y="519" class="label remote">SSH 窗格</text>
+  <rect class="card" x="42" y="556" width="336" height="178" rx="16"/>
+  <text x="64" y="599" class="heading">独立的本机 Shell</text>
+  <text x="64" y="641" class="body">每次调用启动新进程</text>
+  <text x="64" y="673" class="body">使用窗格的工作目录</text>
+  <text x="64" y="705" class="body">返回输出与退出码</text>
+  <rect class="card" x="402" y="556" width="438" height="178" rx="16"/>
+  <text x="424" y="599" class="heading remote">OpenSSH 客户端</text>
+  <text x="424" y="641" class="body">检查 ControlPath 套接字</text>
+  <text x="424" y="673" class="body">可用 → 复用已有 SSH 连接</text>
+  <text x="424" y="705" class="body">不可用 → 尝试独立免交互登录</text>
+  <text x="944" y="427" class="heading remote">已有的 SSH 服务</text>
+  <text x="944" y="471" class="body">每条脚本使用独立通道</text>
+  <text x="944" y="505" class="body">远端无需安装 Agent</text>
+  <rect x="944" y="556" width="296" height="178" rx="16" fill="#fff" stroke="#bddfd2" stroke-width="1.5"/>
+  <text x="964" y="599" class="heading remote">独立的远端伪终端</text>
+  <text x="964" y="641" class="body">通过标准输入接收脚本</text>
+  <text x="964" y="673" class="body">使用 sh 执行脚本</text>
+  <text x="964" y="705" class="body">返回输出与退出码</text>
+  <path class="arrow" d="M851 648L933 648 M851 648l9 -7m-9 7l9 7 M933 648l-9 -7m9 7l-9 7"/>
+  <text x="892" y="628" class="label remote" text-anchor="middle">SSH</text>
+  <rect x="16" y="784" width="1248" height="64" rx="15" fill="#e3eef5" stroke="none" stroke-width="1.5"/>
+  <path d="M44 808l9 8-9 8m14 0h13" fill="none" stroke="#36586d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="90" y="823" class="label">原终端</text>
+  <path d="M272 802V830" stroke="#b8cedc" stroke-width="1.8"/>
+  <text x="297" y="823" class="body">Ask 不会在前台 Shell 中输入脚本。后台执行期间，你可以继续使用原窗格。</text>
 </svg>

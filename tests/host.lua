@@ -14,6 +14,7 @@ end
 for key in pairs(catalogs.en) do assert(catalogs.zh[key], key) end
 for key in pairs(catalogs.zh) do assert(catalogs.en[key], key) end
 local tern = {
+    runtime = {os = "macos"},
     i18n = {t = function(key, args)
         local pattern = assert(catalogs[locale][key], key)
         return (pattern:gsub("{(%w+)}", function(field) return assert(args[field]) end))
@@ -22,8 +23,8 @@ local tern = {
     block = {define = function(name, def) assert(name == "chat"); chat = def end},
     timer = function() return {cancel = function() end} end,
     ui = {
-        node = function(_, opts, children)
-            return {children = children or opts.spans, label = opts.label or opts.placeholder}
+        node = function(kind, opts, children)
+            return {kind = kind, props = opts, children = children or opts.spans, label = opts.label or opts.placeholder}
         end,
         col = function(children) return {children = children} end,
         button = function(text, opts) return {click = opts.actions.click, label = text} end,
@@ -64,16 +65,19 @@ end
 -- accidentally binding a different operation is visible to these tests.
 local function view(phase, auto, ticket, progress)
     progress = progress or {}
-    local rows = {}
+    local mode, rows = progress.mode or "ssh", progress.rows or {}
+    local target = progress.target or (mode == "ssh" and "qa@host" or mode == "local" and "macOS" or "")
     if phase == "approval" or phase == "running" then
-        rows[1] = {kind = "tool", status = phase == "approval" and "pending" or "running", command = "uname"}
+        rows[1] = {kind = "tool", mode = progress.rowMode or mode,
+            status = phase == "approval" and "pending" or "running", command = progress.command or "uname"}
     end
     assert(message({data = {op = "view", token = "fixture", phase = phase,
-        target = "qa@host:~$", auto = auto, ticket = ticket, rows = rows,
+        mode = mode, target = target, auto = auto, ticket = ticket, rows = rows,
         elapsed = progress.elapsed, canInterrupt = progress.canInterrupt,
         interrupting = progress.interrupting, context = progress.context}}).ok)
-    local actions, labels = {}, {}
+    local actions, labels, nodes = {}, {}, {}
     local function visit(node)
+        if node.kind then nodes[node.kind] = node.props end
         if node.label then table.insert(labels, node.label) end
         if node.click then
             local act, value = node.click:match("^([%w_]+)=(.+)$")
@@ -85,20 +89,77 @@ local function view(phase, auto, ticket, progress)
         end
         for _, child in ipairs(node.children or {}) do visit(child) end
     end
-    visit(chat.view(s).dock)
+    local rendered = chat.view(s)
+    visit(rendered.main)
+    visit(rendered.dock)
     if phase ~= "running" then assert(not actions.interrupt) end
-    return actions, table.concat(labels, " ")
+    return actions, table.concat(labels, " "), nodes
 end
 
 assert(not view("idle", false).enable_session)
 locale = "en"
 local context = "Directory /tmp/项目 · /context"
-local _, englishIdle = view("idle", false, "en", {context = {dir = "/tmp/项目"}})
-assert(englishIdle:find("Ask about this SSH session", 1, true) and englishIdle:find(context, 1, true))
-local _, englishApproval = view("approval", false, "en2", {context = {dir = "/tmp/项目"}})
+local _, englishIdle, initial = view("idle", false, "en", {context = {dir = "/tmp/项目"}})
+assert(initial.editor.placeholder == catalogs.en.ui_ask and not initial.editor.prompt)
+assert(englishIdle:find(catalogs.en.ui_ssh, 1, true) and englishIdle:find(context, 1, true))
+local _, englishApproval, pending = view("approval", false, "en2", {context = {dir = "/tmp/项目"}})
 assert(englishApproval:find("Allow once", 1, true) and englishApproval:find(context, 1, true))
+assert(pending.tool.title == catalogs.en.ui_ssh and pending.code.lang == "bash")
+assert(englishApproval:find(catalogs.en.ui_ssh, 1, true) and englishApproval:find("qa@host", 1, true))
 local _, englishTime = view("running", false, "en2", {elapsed = 75, canInterrupt = true})
 assert(englishTime:find("Elapsed 01:15", 1, true) and not englishTime:find(context, 1, true))
+assert(englishTime:find("qa@host", 1, true))
+
+-- Local runs and chat must not suggest that SSH is involved. Previous tools
+-- in the transcript keep their own mode independently of the active target.
+for _, lang in ipairs({"zh", "en"}) do
+    locale = lang
+    local dict = catalogs[lang]
+    local noRun, chatText = view("idle", false, "unused", {mode = "chat"})
+    assert(noRun.submit and noRun.back and not noRun.enable_session)
+    assert(chatText:find(dict.chat_only, 1, true) and not chatText:find("SSH", 1, true))
+    local chatApproval = view("approval", false, "unused", {mode = "chat", rowMode = "local"})
+    assert(not chatApproval.approve and not chatApproval.approve_session)
+    chat.key(s, {name = "enter", ctrl = true})
+    expect()
+    local _, _, history = view("idle", false, nil, {mode = "chat", rows = {
+        {kind = "tool", mode = "local", command = "pwd", status = "done"},
+        {kind = "reply", text = "ok"},
+    }})
+    assert(history.message.author == "Ask" and history.tool.title == dict.ui_local)
+    local localActions, localIdle = view("idle", false, "mac", {mode = "local",
+        context = {dir = "/tmp/mac", localPane = true}})
+    assert(localActions.enable_session and localIdle:find("macOS", 1, true))
+    assert(localIdle:find("/tmp/mac", 1, true) and localIdle:find("/context", 1, true))
+    assert(localIdle:find(dict.ui_local, 1, true) and not localIdle:find("SSH", 1, true))
+    local _, localTime = view("running", false, "mac", {mode = "local", elapsed = 4})
+    assert(localTime:find("macOS", 1, true) and localTime:find(dict.ui_running, 1, true))
+    assert(not localTime:find("SSH", 1, true))
+    local active, activeText = view("running", false, "mac", {mode = "local", elapsed = 8, canInterrupt = true})
+    assert(activeText:find(dict.ui_interrupt, 1, true) and not activeText:find("远端", 1, true))
+    active.interrupt()
+    expect("interrupt", "mac")
+end
+tern.runtime.os = "windows"
+for _, cmd in ipairs({"Get-Location", "Get-Location\nGet-ChildItem"}) do
+    local localButtons, approval, win = view("approval", false, "win", {
+        mode = "local", target = "Windows", command = cmd})
+    assert(win.tool.title == catalogs.en.ui_local and win.code.lang == "powershell" and win.code.text == cmd)
+    assert(approval:find("Windows", 1, true) and approval:find(catalogs.en.ui_local, 1, true))
+    assert(not approval:find("SSH", 1, true) and localButtons.approve and localButtons.approve_session)
+    if cmd:find("\n") then assert(approval:find(catalogs.en.ui_run_script, 1, true)) end
+    local remoteButtons, _, winRemote = view("approval", false, "win", {target = "qa@host"})
+    assert(winRemote.code.lang == "bash")
+    localButtons.approve()
+    view("approval", false, "win", {target = "qa@other"})
+    remoteButtons.approve_session()
+    expect()
+end
+tern.runtime.os = "macos"
+local mismatched = view("approval", false, "wrong", {mode = "ssh", rowMode = "local"})
+assert(not mismatched.approve and not mismatched.approve_session)
+chat.key(s, {name = "enter", ctrl = true})
+expect()
 locale = "zh"
 local idle, translated = view("idle", false, "first", {context = {manual = false}})
 assert(translated:find("未识别 · 目录 登录目录 · /context", 1, true))
@@ -153,7 +214,7 @@ local waiting, text = view("running", false, "d", {elapsed = 2, canInterrupt = f
 assert(not waiting.interrupt and text:find("00:02", 1, true))
 local active, status = view("running", false, "d", {elapsed = 46, canInterrupt = true})
 assert(status:find("已等待", 1, true) and status:find("00:46", 1, true))
-assert(status:find("中止远端命令", 1, true) and status:find("停止等待", 1, true))
+assert(status:find(catalogs.zh.ui_interrupt, 1, true) and status:find("停止等待", 1, true))
 local continued, later = view("running", false, "d", {elapsed = 3723, canInterrupt = true})
 assert(later:find("1:02:03", 1, true))
 chat.key(s, {name = "enter"})
@@ -195,4 +256,4 @@ chat.key(s, {name = "escape"})
 expect("close")
 chat.unmount(s)
 expect()
-print("Chat buttons, approvals, elapsed time, interrupt and stale input checks passed")
+print("Ask modes, targets, command previews, approvals, timers, interrupts and stale input checks passed")

@@ -1,17 +1,19 @@
--- A single ephemeral omp conversation. Only the window can service ssh_exec.
+-- A single ephemeral omp conversation. Only the window can service terminal_exec.
 local tern = require("tern")
 local t = require("./i18n")
 local rpc = {}
 
-function rpc.start(callbacks, model)
+function rpc.start(callbacks, model, mode)
     local tools = {{
-        name = "ssh_exec", loadMode = "essential",
+        name = "terminal_exec", loadMode = "essential",
         description = t("rpc_tool"),
         parameters = {
             type = "object", properties = {command = {type = "string"}},
             required = {"command"}, additionalProperties = false,
         },
     }}
+
+    if mode == "chat" then tools = tern.json.array({}) end
 
     local client = {}
     local child, active, queued, pending
@@ -80,7 +82,7 @@ function rpc.start(callbacks, model)
         elseif kind == "rpc_frame_error" or kind == "rpc_chunk" then
             fail(t("rpc_too_large"), cx)
         elseif kind == "host_tool_call" then
-            if not active or f.toolName ~= "ssh_exec" or type(f.arguments) ~= "table"
+            if mode == "chat" or not active or f.toolName ~= "terminal_exec" or type(f.arguments) ~= "table"
                 or type(f.arguments.command) ~= "string" or f.arguments.command == "" then
                 return reply(f.id, t("rpc_invalid_tool"), true)
             end

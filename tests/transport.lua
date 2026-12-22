@@ -16,7 +16,7 @@ local function roundtrip(name, source, expected, status)
     assert(not bootstrap:find(source, 1, true))
     -- An offline pipe has no terminal driver. Stub only stty, leaving the
     -- exact decoder, script invocation and process status propagation intact.
-    local shell, count = bootstrap:gsub("stty %-echo isig intr \"%^C\"", "true", 1)
+    local shell, count = bootstrap:gsub('stty %-echo %-icanon min 1 time 0 isig intr "%^C"', "true", 1)
     assert(count == 1)
     local pipe = assert(io.popen("printf %s " .. quote(packet) .. " | env -i PATH=/usr/bin:/bin " .. shell))
     local text = assert(pipe:read("a"))

@@ -6,6 +6,7 @@ local tern
 tern = {
     plugin = {data = "/fixture"},
     json = {
+        array = function(t) return t end,
         encode = function(t)
             frames[#frames + 1] = t
             return tostring(#frames)
@@ -20,7 +21,7 @@ tern = {
             assert(args:find("--mode rpc", 1, true) and args:find("--no-tools", 1, true))
             launched = argv
             assert(not args:find("--thinking", 1, true))
-            assert(args:find("同一次 ssh_exec", 1, true) and args:find("激活失败就停止", 1, true))
+            assert(args:find("同一次 terminal_exec", 1, true) and args:find("激活失败就停止", 1, true))
             assert(opts.cwd == "/fixture" and opts.split == "lines")
             return {
                 write = function(_, line)
@@ -61,7 +62,7 @@ end
 local c = rpc.start(handlers, "  provider/family/chat  ")
 assert(selectedModel() == "provider/family/chat")
 assert(last().type == "set_host_tools" and #last().tools == 1)
-assert(last().tools[1].name == "ssh_exec" and last().tools[1].loadMode == "essential")
+assert(last().tools[1].name == "terminal_exec" and last().tools[1].loadMode == "essential")
 assert(last().tools[1].description:find("同一脚本",1,true))
 assert(c:prompt("user: first"))
 assert(not c:prompt("user: busy"))
@@ -82,15 +83,15 @@ local function tool(id, name)
 end
 tool("host1", "bash")
 assert(last().isError and last().id == "host1" and #events == 2)
-tool("host2", "ssh_exec")
+tool("host2", "terminal_exec")
 assert(events[3] == "tool:host2|uname")
-tool("host3", "ssh_exec")
+tool("host3", "terminal_exec")
 assert(last().isError and last().id == "host3")
 assert(not c:result("host3", "late"))
 assert(c:result("host2", "FixtureOS", false))
 assert(not last().isError and last().type == "host_tool_result" and last().id == "host2")
 assert(last().result.content[1].text == "FixtureOS")
-tool("host4", "ssh_exec")
+tool("host4", "terminal_exec")
 receive({type = "host_tool_cancel", targetId = "host4"})
 assert(events[5] == "cancel:host4" and not c:result("host4", "late"))
 receive({type = "message_end", messageId = "b", message = {role = "assistant", content = {
@@ -117,4 +118,7 @@ blank:stop()
 local preset = rpc.start(handlers, "@work")
 assert(selectedModel() == "@work")
 preset:stop()
+local chat = rpc.start(handlers, nil, "chat")
+assert(last().type=="set_host_tools" and #last().tools==0)
+chat:stop()
 print("RPC stream, tool routing, multi-turn and shutdown checks passed")

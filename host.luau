@@ -1,4 +1,4 @@
--- Only the UI lives here. The window owns the SSH session and the model.
+-- Only the UI lives here. The window owns command execution and the model.
 local tern = require("tern")
 local ui = tern.ui
 local t = require("./i18n")
@@ -66,9 +66,13 @@ local function ask(s, text)
 end
 
 local function pendingCommand(s)
+    if s.mode == "chat" then return nil end
     for i = #s.rows, 1, -1 do
         local row = s.rows[i]
-        if row.kind == "tool" and row.status == "pending" then return row.command end
+        if row.kind == "tool" and row.status == "pending" then
+            if row.mode == s.mode then return row.command end
+            return nil
+        end
     end
 end
 
@@ -154,13 +158,23 @@ local function event(s, ev, cx)
     end
 end
 
+local function modeTitle(mode)
+    if mode == "local" then return t("ui_local") end
+    if mode == "ssh" then return t("ui_ssh") end
+    return t("chat_only")
+end
+
+local function language(mode)
+    return mode == "local" and tern.runtime.os == "windows" and "powershell" or "bash"
+end
+
 local function toolRow(row, id)
     local children = {}
     if row.output and row.output ~= "" then
         table.insert(children, ui.node("code", {text = row.output, lang = "text", wrap = true}))
     end
     return ui.node("tool", {
-        key = id, name = "bash", title = t("ui_ssh"), target = row.command,
+        key = id, name = "shell", title = modeTitle(row.mode), target = row.command,
         targetKind = "command", command = row.command, status = row.status,
         exit = type(row.exit) == "number" and row.exit or nil,
         note = row.status == "pending" and t("ui_pending") or nil,
@@ -183,7 +197,7 @@ local function transcript(s)
             -- approval buttons visible even on a small split pane.
             if row.status == "pending" and largeCommand(row.command) then
                 table.insert(items, ui.node("code", {key = id .. "-preview",
-                    text = row.command, lang = "bash", wrap = true}))
+                    text = row.command, lang = language(row.mode), wrap = true}))
             end
         elseif row.kind == "notice" then
             table.insert(items, ui.node("text", {key = id, chatPart = "notice",
@@ -195,7 +209,7 @@ local function transcript(s)
             })
             table.insert(items, ui.node("message", {
                 key = id, chatPart = user and "prompt" or "reply",
-                side = user and "end" or "start", author = user and t("ui_you") or "SSH Ask",
+                side = user and "end" or "start", author = user and t("ui_you") or "Ask",
                 actions = {{act = "copy", title = t("ui_copy")}},
             }, {body}))
         end
@@ -224,11 +238,11 @@ local function dock(s)
     if s.phase == "approval" and s.decided ~= s.ticket and s.ticket then
         local cmd = pendingCommand(s)
         if cmd then
-            if not largeCommand(cmd) then
-                table.insert(children, ui.node("code", {key = "pending", text = cmd, lang = "bash", wrap = true}))
+            if largeCommand(cmd) then
+                table.insert(bar, ui.badge(t("ui_run_script"), "warning"))
+            else
+                table.insert(children, ui.node("code", {key = "pending", text = cmd, lang = language(s.mode), wrap = true}))
             end
-            table.insert(bar, ui.badge(largeCommand(cmd) and t("ui_run_script") or t("ui_ssh"), "warning"))
-            if s.target ~= "" then table.insert(bar, ui.text({ui.span(s.target, "muted")})) end
             table.insert(bar, ui.node("col", {grow = 1}))
             table.insert(bar, button(t("ui_deny"), "deny=" .. s.serial, false, {"esc"}))
             table.insert(bar, button(t("ui_allow_session"), "approve_session=" .. s.serial))
@@ -239,17 +253,17 @@ local function dock(s)
         table.insert(children, ui.node("editor", {
             key = "draft", text = s.draft, cursor = s.cursor, maxLines = 5,
             placeholder = #s.rows == 0 and t("ui_ask") or t("ui_follow_up"),
-            prompt = {ui.span("? ", "strong accent")}, sendable = true,
+            sendable = true,
         }))
     end
     if #bar == 0 then
-        if idle or lost then
-            table.insert(bar, ui.badge(lost and t("ui_stopped") or t("ui_idle"), lost and "warning" or "accent"))
-            if s.target ~= "" then table.insert(bar, ui.text({ui.span(s.target, "muted")})) end
-        else
+        if lost then
+            table.insert(bar, ui.badge(t("ui_stopped"), "warning"))
+        elseif not idle then
             local label = t("ui_answering")
             if running then
-                local action = s.interrupting and t("ui_sent_interrupt") or (s.canInterrupt and t("ui_running") or t("ui_connecting"))
+                local connecting = s.mode == "ssh" and not s.canInterrupt
+                local action = s.interrupting and t("ui_sent_interrupt") or (connecting and t("ui_connecting") or t("ui_running"))
                 label = t("ui_elapsed", {action = action, duration = duration(s.elapsed or 0)})
             end
             if s.stopping then label = t("ui_stopping") end
@@ -271,9 +285,14 @@ local function dock(s)
         table.insert(bar, button(back, "back", false, {"esc"}))
         if idle then table.insert(bar, button(t("ui_send"), "submit", true, {"enter"})) end
     end
-    if s.context and not lost then
-        table.insert(children, ui.node("text", {key = "context", wrap = "char",
-            spans = {ui.span(context.label(s.context, t), "muted")}}))
+    if not lost then
+        -- Keep the destination visible through approval and execution. Let
+        -- long hostnames and paths wrap independently of the action buttons.
+        local style = s.phase == "approval" and "strong warning" or "strong accent"
+        local spans = {ui.span(modeTitle(s.mode), style)}
+        if s.target ~= "" then table.insert(spans, ui.span(" · " .. s.target, "strong")) end
+        if s.context then table.insert(spans, ui.span(" · " .. context.label(s.context, t), "muted")) end
+        table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
     end
     table.insert(children, ui.node("row", {key = "bar", gap = "sm", align = "center", wrap = true,
         composerPart = "bar", responsive = false, hostChips = {}}, bar))
@@ -284,7 +303,7 @@ end
 tern.block.define("chat", {
     mode = "inline", chat = true, font = "sans", features = {"edit","send"},
     init = function(cx, args)
-        local s = {token = args[1], cx = cx, rows = {}, phase = "idle", target = "",
+        local s = {token = args[1], cx = cx, rows = {}, phase = "idle", mode = "chat", target = "",
             queue = {}, draft = "", cursor = 0, serial = 0, auto = false}
         if s.token then blocks[s.token] = s end
         expectPoll(s)
@@ -312,13 +331,18 @@ tern.on("message", function(ev)
     local s = blocks[d.token]
     if not s then return {ok = false} end
     if d.op == "view" then
+        local mode = (d.mode == "local" or d.mode == "ssh") and d.mode or "chat"
+        local target = d.target or ""
         if d.ticket ~= s.ticket or d.auto ~= s.auto or d.canInterrupt ~= s.canInterrupt
-            or d.interrupting ~= s.interrupting then s.serial = s.serial + 1 end
+            or d.interrupting ~= s.interrupting or mode ~= s.mode or target ~= s.target then
+            s.serial = s.serial + 1
+        end
         s.elapsed, s.canInterrupt, s.interrupting = d.elapsed, d.canInterrupt, d.interrupting
         s.interruptRequested = nil
-        s.auto = d.auto == true
+        s.auto = mode ~= "chat" and d.auto == true
         s.context = d.context
-        s.rows, s.phase, s.target, s.ticket = d.rows, d.phase, d.target or "", d.ticket
+        s.rows, s.phase, s.mode, s.target = d.rows, d.phase, mode, target
+        s.ticket = mode ~= "chat" and d.ticket or nil
         if s.phase == "idle" or s.phase == "lost" then s.stopping = nil end
         s.cx:render()
         return {ok = true}

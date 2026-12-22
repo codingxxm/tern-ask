@@ -9,31 +9,8 @@ function M.running(p)
     return type(p.running) == "table" and p.running.line or ""
 end
 
-function M.isSSH(p)
-    if not p or p.kind ~= "terminal" or type(p.exited) == "number" then return false end
-    if p.program == "ssh" or p.program == "ssh.exe" then return true end
-    local line = M.trim(M.running(p))
-    line = line:gsub("^command%s+", ""):gsub("^exec%s+", "")
-    local name, args = line:match("^(%S+)%s+(.*)$")
-    if not name then return false end
-    name = name:match("[^/]+$") or name
-    return name == "ssh" or (name == "tern" and args:match("^ssh%s+") ~= nil)
-end
-
--- No remote shell integration is assumed. Fail open to normal punctuation
--- for partial commands, password challenges and most full-screen programs.
-function M.prompt(s)
-    s = M.trim(s)
-    if s == "" or s:find("://", 1, true) then return false end
-    for _, suffix in ipairs({"$", "#", "%", ">", "❯", "➜", "➤", "λ", "➲", "»", "›", "❱", "▶", "➝", "→", "❮", ""}) do
-        if s:sub(-#suffix) == suffix then
-            local before = s:sub(1, -#suffix - 1)
-            if before:find("[$#%%>]%s+%S") or before:find("❯%s+%S") then return false end
-            return true
-        end
-    end
-    -- Oh My Zsh's robbyrussell prompt with a directory and optional branch.
-    return s:match("^➜%s+%S+$") ~= nil or s:match("^➜%s+%S+%s+git:%([^)]*%)$") ~= nil or s:match("^➜%s+%S+%s+git:%([^)]*%)%s*✗$") ~= nil
+function M.terminal(p)
+    return p ~= nil and p.kind == "terminal" and type(p.exited) ~= "number"
 end
 
 local function sensitive(s)
@@ -42,7 +19,7 @@ local function sensitive(s)
         or lower:find("authorization") or lower:find("bearer%s") or lower:find("cookie")
         or lower:find("secret") or lower:find("token") or lower:find("api[_%-]?key")
         or lower:find("private key") or lower:find("://[^%s/]+:[^%s/]+@")
-        or lower:find("sk%-[%w_-]+") or lower:find("gh[pousr]_[%w_]+")
+        or lower:find("%f[%w]sk%-[%w_-]+") or lower:find("gh[pousr]_[%w_]+")
         or s:find("密码") or s:find("密钥") or s:find("令牌")
 end
 
@@ -77,7 +54,7 @@ function M.context(lines, command)
 end
 
 -- The script travels on the private channel's stdin, never in ssh argv.
--- Preserve backslashes when encoding newlines for one canonical PTY read.
+-- Preserve backslashes when encoding newlines for one shell read.
 local function encode(s)
     return s:gsub("\\", "\\\\"):gsub("\n", "\\n"):gsub("\t", "\\t") .. "\n"
 end
@@ -118,7 +95,9 @@ end
 -- Read the directory as data. READY means the requested cd succeeded.
 function M.bootstrap(marker, withContext)
     assert(marker:match("^sshask_[0-9a-f]+$"))
-    local setup = [=[stty -echo isig intr "^C" || exit 126; ]=]
+    -- A canonical PTY on macOS drops long lines, including their newline.
+    -- Let read -r handle framing and keep terminal Ctrl+C delivery enabled.
+    local setup = [=[stty -echo -icanon min 1 time 0 isig intr "^C" || exit 126; ]=]
     local run = [=[printf "\n@TAG@:READY\n"; IFS= read -r payload || exit 125; p=$(printf "%b." "$payload") || exit 125; trap "exit 130" INT; sh -c "${p%.}" </dev/null]=]
     if withContext then
         local read = [=[printf "\n@TAG@:CONTEXT\n"; IFS= read -r d || exit 125; ]=]
