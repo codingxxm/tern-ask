@@ -12,7 +12,7 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
 2. Install the plugin on the computer running Tern.
 
    ```sh
-   tern plugin install https://github.com/codingxxm/tern-ssh-ask
+   tern plugin install https://github.com/codingxxm/tern-ask
    tern plugin list
    ```
 
@@ -22,7 +22,7 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
 
 **Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Tern already assigns Cmd+Enter to several built-in actions. If you use that chord, keep the built-in actions first and append `plugin.ssh-ask.ask` as the last action in the binding. Ask leaves `?` and Carly’s own shortcut alone.
 
-**Upgrading from SSH Ask** — Close any open plugin chats and add `--force` to the install command. Version 4 keeps the repository name and plugin ID `ssh-ask` so the installation upgrades in place.
+**Upgrading from SSH Ask** — Close any open plugin chats and add `--force` to the install command. Ask retains the plugin ID `ssh-ask` for in-place upgrades and existing keyboard bindings.
 
 ## Where commands run
 

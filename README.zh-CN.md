@@ -12,7 +12,7 @@ Ask 是基于 [Tern](https://stencil.so/tern) **Carly** 工作流的社区插件
 2. 在运行 Tern 的电脑上安装插件。
 
    ```sh
-   tern plugin install https://github.com/codingxxm/tern-ssh-ask
+   tern plugin install https://github.com/codingxxm/tern-ask
    tern plugin list
    ```
 
@@ -22,7 +22,7 @@ Ask 是基于 [Tern](https://stencil.so/tern) **Carly** 工作流的社区插件
 
 **修改快捷键**可以在**设置 → 键盘**里搜索 **Ask**。macOS 上的 ⌘Enter 已有多个 Tern 内置动作。想复用这个键时，保留内置动作的优先级，把 `plugin.ssh-ask.ask` 追加到该键的动作列表末尾。Ask 不再拦截 `?`，Carly 原有快捷键保持不变。
 
-**从 SSH Ask 升级**时，先关闭打开的插件对话，再给安装命令加上 `--force`。第 4 版沿用原仓库名和插件 ID `ssh-ask`，可以直接覆盖升级。
+**从 SSH Ask 升级**时，先关闭打开的插件对话，再给安装命令加上 `--force`。Ask 保留插件 ID `ssh-ask`，支持直接覆盖升级，并兼容已有的快捷键。
 
 ## 命令会在哪里执行
 
