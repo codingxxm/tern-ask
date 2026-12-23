@@ -6,6 +6,10 @@ Open **Ask** in a local terminal or an SSH session. Ask “What does this error 
 
 Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly** workflow. It uses Carly’s model setting, your local [omp](https://github.com/can1357/oh-my-pi) sign-in and Tern’s native chat UI. Each chat has its own history, command permissions and local omp process. No plugin or agent installation is needed on the SSH server.
 
+![Ask in a local Tern terminal, showing the question, expanded background command output, a formatted answer, and the follow-up composer.](docs/screenshots/local-command-results.png)
+
+*Example session with a scripted model response and real command output from a demo project.*
+
 ## Quick start
 
 1. Sign in to omp locally. In **Settings → Carly**, select a model that supports tools. Leave the model blank to use omp’s default. Each new chat reads the setting on its first question.
@@ -20,6 +24,8 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
 4. Focus a terminal. Use **Cmd+Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. You can also search for **Ask** in Tern’s command palette. The terminal can be busy and the prompt need not be empty.
 5. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
 6. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
+
+![Ask command approval with the proposed shell command and options to deny, allow once, or allow all for this session.](docs/screenshots/command-approval.png)
 
 **Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Ask sets up Cmd+Enter when the plugin loads by adding `plugin.tern-ask.ask` after Tern’s built-in actions in the user keymap. Existing custom bindings for that chord or for Ask take precedence. To restore the default after resetting the binding, reload the plugin.
 
