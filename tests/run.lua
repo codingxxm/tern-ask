@@ -49,7 +49,7 @@ local calls, hooks, events = {}, {}, {}
 local focus, pane, chat, sent = 42, {kind="terminal",program="zsh"}, nil, {}
 local prompt = "tester@fixture:~$"
 local timers,clock,client,request,view,receive = {},0
-local openFromCarly, preference, startedWith
+local openFromCarly, preference, startedWith, startedMode
 local mock = {
     runtime={os="macos"},
     carly = {export=function(id, info, fn)
@@ -68,8 +68,9 @@ local mock = {
         return t
     end,
 }
-local rpc={start=function(cb, model)
+local rpc={start=function(cb, model, mode)
     startedWith=model
+    startedMode=mode
     events=cb
     client={stop=function(self)self.stopped=true end,
         prompt=function(_,q) return q=="Terminal question (JSON)\njson" end,
@@ -94,6 +95,11 @@ local transport=assert(loadfile("background.luau","t",setmetatable({require=func
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote})[m])
 end},{__index=_G})))()
 local target=dofile('target.luau')
+package.loaded["./target"]=target
+local detect=dofile('detect.luau')
+local terminaljob=assert(loadfile("terminaljob.luau","t",setmetatable({require=function(m)
+    return package.loaded[m] or assert(({tern=mock,["./remote"]=remote})[m])
+end},{__index=_G})))()
 local cx={session={},hosts={},layout={},settings={},actions={}}
 local overrides, bindings, installedBinding = {}, {["cmd+enter"]={"keep_quick","editor.newline_below"}}, nil
 function cx.settings:keybinds() return overrides end
@@ -112,14 +118,17 @@ local localjob={start=function(cwd,script,_,handlers)
 end}
 mock.process.run=function(_,_,cb) cb({status=1},cx) end
 local routing=assert(loadfile("routing.luau","t",setmetatable({require=function(m)
-    return assert(({tern=mock,["./target"]=target})[m])
+    return assert(({tern=mock,["./target"]=target,["./detect"]=detect})[m])
 end},{__index=_G})))()
 function cx.settings:get(key) eq(key,"carly.model");return preference end
 function cx.session:focused() return focus end
 function cx.session:pane(id) if id==42 then return pane else return chat end end
-local buffer
+local buffer, scrollbackBuffer
 function cx.session:read(id,opts)
     eq(id,42)
+    if opts and opts.scrollback and scrollbackBuffer then
+        return {lines=scrollbackBuffer}
+    end
     return {lines=buffer or {"test$ ssh fixture","used 73%",prompt}}
 end
 function cx:new_block(kind,args,how)
@@ -136,11 +145,11 @@ function cx.hosts:send(host,d)
         else view=d;f({ok=true},nil,cx) end
     end}
 end
-local function event(op,text,ticket)
-    receive({op=op,text=text,ticket=ticket},nil,cx)
+local function event(op,text,ticket,value)
+    receive({op=op,text=text,ticket=ticket,value=value},nil,cx)
 end
 local env = setmetatable({require=function(m)
-    return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob})[m])
+    return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./detect"]=detect,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob,["./terminaljob"]=terminaljob})[m])
 end},{__index=_G})
 assert(loadfile("window.luau","t",env))()
 hooks.window_start(cx)
@@ -496,14 +505,20 @@ mock.json.decode = function()
     }}
 end
 mock.process.run = function(argv, _, cb)
-    eq(argv[1],"tern");eq(argv[2],"process")
-    cb({status=0,stdout="fixture-process"},cx)
+    if argv[1] == "tern" then
+        eq(argv[2],"process")
+        cb({status=0,stdout="fixture-process"},cx)
+    else
+        eq(argv[1],"/usr/bin/ssh")
+        local marker = assert(argv[#argv]:match("(ternask_%x+)"))
+        cb({status=0,stdout="\n" .. marker .. ":fixture\n"},cx)
+    end
 end
 pane={kind="agent",program="/bin/zsh",at_prompt=true,busy=false,cwd="/fixture"}
 prompt="user@fixture:~$"
 eq(calls.ask.available(cx),true)
 calls.ask.run(cx)
-eq(view.mode,"ssh");eq(view.target,"fixture")
+eq(view.mode,"ssh");eq(view.target,"fixture");eq(view.reason,"reason_ssh_direct")
 event("ask","check")
 events.tool("manager","pwd",cx)
 eq(view.phase,"approval")
@@ -511,8 +526,256 @@ event("approve",nil,view.ticket)
 eq(view.phase,"running")
 eq(table.concat(proc.argv,"\0"):find("-F\0"..profilePath.."\0",1,true)~=nil,true)
 event("close")
+
+-- Interactive bastion (JumpServer) auto-routes to Current terminal, never leaks
+-- scrollback history to the model, requires explicit first approval, runs with
+-- markers, ignores own command_started/command_finished, and guards Ctrl+C.
+do
+    local bastionInfo = {pane=42,child={pid=100},group=300,foreground={
+        pid=300,name="ssh",argv={"/usr/bin/ssh","relay-example"}
+    }}
+    mock.json.decode = function() return bastionInfo end
+    mock.process.run = function(argv, _, cb)
+        eq(argv[1],"tern")
+        cb({status=0,stdout="bastion-proc"},cx)
+    end
+    pane={kind="terminal",program="zsh",running={line="ssh relay-example",ms=5000},cwd="/fixture"}
+    prompt="alice@VM-10-0-0-12:~$"
+    buffer={"ready on target", prompt}
+    scrollbackBuffer={
+        "user@laptop ~ % ssh relay-example",
+        "SECRET_BASTION_HISTORY_TOKEN=should_never_reach_model",
+        "user login success",
+        "SSH资源(8)",
+        "显示SSH资源列表",
+        "请选择SSH资源登录方式",
+        "资源已被管控，一切操作将被记录",
+        "验证成功!",
+        "ready on target",
+        prompt,
+    }
+    sent = {}
+    calls.ask.run(cx)
+    eq(view.mode,"terminal");eq(view.reason,"reason_bastion")
+    eq(view.preference,"auto");eq(view.target,"vm-10-0-0-12")
+    eq(view.allowIdleSession,false);eq(view.auto,false)
+    eq(view.options.background,true);eq(view.options.terminal,true)
+
+    -- Ask a question: scrollback history must NOT leak into request.screen.
+    event("ask","check uname")
+    eq(startedMode,"terminal")
+    eq(request.mode,"terminal")
+    eq(request.screen:find("SECRET_BASTION_HISTORY_TOKEN",1,true),nil)
+    eq(request.screen:find("ready on target",1,true)~=nil,true)
+
+    -- First command MUST require explicit approval.
+    events.tool("jm1","uname -s",cx)
+    eq(view.phase,"approval");eq(#sent,0)
+    event("approve",nil,view.ticket)
+    eq(view.phase,"running");eq(#sent,1)
+    local cmdSent = sent[1][2]
+    local m1, m2 = cmdSent:match("'(ternask_[0-9a-f]+)' '([0-9a-f]+)'")
+    assert(m1 and m2, "split markers present in foreground launch")
+    local fullMarker = m1 .. m2
+
+    -- Own command_started / command_finished events must NOT halt the chat.
+    hooks.command_started({pane=42, line=cmdSent}, cx)
+    eq(view.phase,"running")
+
+    -- Simulate BEGIN and streaming output, then active interrupt -> sends Ctrl+C.
+    scrollbackBuffer = {prompt .. " " .. cmdSent:sub(1,-2), fullMarker .. ":B", "Linux"}
+    timers[150].f(cx)
+    eq(view.canInterrupt,true)
+    event("interrupt",nil,view.ticket)
+    eq(#sent,2);eq(sent[2][2],"\3");eq(view.interrupting,true)
+    table.insert(scrollbackBuffer, fullMarker .. ":E:130")
+    hooks.command_finished({pane=42, line=cmdSent, status=130}, cx)
+    eq(view.phase,"working")
+    eq(client.out[2]:find("当前终端命令已中止",1,true)~=nil,true)
+    events.done(cx)
+    eq(view.phase,"idle");eq(view.allowIdleSession,true)
+
+    -- Forced background mode on failing SSH NEVER falls back to foreground terminal.
+    local sentBefore = #sent
+    event("mode",nil,view.modeTicket,"background")
+    eq(view.preference,"background");eq(view.mode,"ssh");eq(view.auto,false)
+    eq(client.stopped,true)
+    event("ask","try bg")
+    eq(startedMode,"ssh")
+    events.tool("bgfail","uname",cx)
+    eq(view.phase,"approval")
+    event("approve",nil,view.ticket)
+    proc.opts.stderr("Permission denied (publickey)",cx)
+    proc.opts.exit({status=255},cx)
+    eq(#sent,sentBefore)
+    eq(client.out[3],true)
+    eq(client.out[2]:find("当前终端执行",1,true)~=nil,true)
+    events.done(cx)
+
+    -- Switching to chat-only resets client and passes mode="chat" (zero tools).
+    event("mode",nil,view.modeTicket,"chat")
+    eq(view.mode,"chat");eq(view.preference,"chat");eq(view.auto,false)
+    event("ask","just explain")
+    eq(startedMode,"chat")
+    events.done(cx)
+
+    -- /ssh rebinding works even from an already recognized session and resets auth.
+    event("mode",nil,view.modeTicket,"terminal")
+    eq(view.mode,"terminal")
+    event("ask","/ssh fixture")
+    eq(view.mode,"ssh");eq(view.target,"fixture");eq(view.auto,false)
+    eq(view.reason,"reason_manual_ssh")
+    event("close")
+    scrollbackBuffer, buffer = nil, nil
+    sent = {}
+end
+
+-- Dynamic Auto switch mid-session: SSH with session auto-approval -> user enters
+-- container -> Auto switches to Current terminal and MUST revoke s.auto!
+do
+    local sshInfo = {pane=42,child={pid=100},group=301,foreground={
+        pid=301,name="ssh",argv={"/usr/bin/ssh","fixture"}
+    }}
+    mock.json.decode = function() return sshInfo end
+    mock.process.run = function(argv, _, cb)
+        if argv[1] == "tern" then
+            cb({status=0,stdout="ssh-proc"},cx)
+        else
+            local marker = assert(argv[#argv]:match("(ternask_%x+)"))
+            cb({status=0,stdout="\n" .. marker .. ":fixture\n"},cx)
+        end
+    end
+    pane={kind="terminal",program="zsh",running={line="ssh fixture",ms=5000},cwd="/fixture"}
+    prompt="work@fixture:~$"
+    buffer={"Welcome", prompt}
+    scrollbackBuffer={"apple@mac ~ % ssh fixture", "Welcome", prompt}
+    calls.ask.run(cx)
+    eq(view.mode,"ssh");eq(view.reason,"reason_ssh_direct")
+    event("enable_session",nil,view.ticket)
+    eq(view.auto,true)
+
+    -- Now user enters a Docker container inside the SSH pane!
+    prompt="root@8f3a2c1b4d9e:/workspace#"
+    buffer={"root@8f3a2c1b4d9e:/workspace#"}
+    scrollbackBuffer={
+        "apple@mac ~ % ssh fixture",
+        "work@fixture:~$ docker exec -it triton bash",
+        "root@8f3a2c1b4d9e:/workspace#",
+    }
+    event("ask","check gpu inside container")
+    eq(view.mode,"terminal");eq(view.reason,"reason_container")
+    eq(view.auto,false);eq(view.allowIdleSession,false)
+    events.tool("cont1","nvidia-smi",cx)
+    eq(view.phase,"approval");eq(#sent,0)
+    -- Approve for session, then verify target prompt change revokes s.auto!
+    event("approve_session",nil,view.ticket)
+    eq(view.auto,true);eq(#sent,1)
+    local m1, m2 = sent[1][2]:match("'(ternask_[0-9a-f]+)' '([0-9a-f]+)'")
+    local fm = m1 .. m2
+    scrollbackBuffer = {fm .. ":B", "GPU 0", fm .. ":E:0"}
+    timers[150].f(cx)
+    events.done(cx)
+    eq(view.auto,true)
+    -- Prompt host changes to another server -> s.auto MUST be revoked!
+    prompt="work@other-node:~$"
+    buffer={prompt}
+    scrollbackBuffer={prompt}
+    event("ask","check again")
+    eq(view.auto,false);eq(view.target,"other-node")
+    events.tool("cont2","hostname",cx)
+    eq(view.phase,"approval")
+    event("deny",nil,view.ticket);events.done(cx)
+    event("close")
+    scrollbackBuffer, buffer = nil, nil
+    sent = {}
+end
+
+-- Auto SSH probe failure routes cleanly to Current terminal (background unavailable).
+do
+    local sshInfo = {pane=42,child={pid=100},group=302,foreground={
+        pid=302,name="ssh",argv={"/usr/bin/ssh","relay-cleared"}
+    }}
+    mock.json.decode = function() return sshInfo end
+    mock.process.run = function(argv, _, cb)
+        if argv[1] == "tern" then
+            cb({status=0,stdout="ssh-proc"},cx)
+        else
+            cb({status=255,stdout="",stderr="Permission denied"},cx)
+        end
+    end
+    pane={kind="terminal",program="zsh",running={line="ssh relay-cleared",ms=5000},cwd="/fixture"}
+    prompt="alice@VM-10-0-0-12:~$"
+    buffer={prompt}
+    scrollbackBuffer={prompt}
+    calls.ask.run(cx)
+    eq(view.mode,"terminal");eq(view.reason,"reason_background_unavailable")
+    eq(view.auto,false);eq(view.allowIdleSession,false)
+    event("close")
+    scrollbackBuffer, buffer = nil, nil
+end
+
+-- Local interactive Docker container auto-routes to Current terminal.
+do
+    local dockerInfo = {pane=42,child={pid=100},group=400,foreground={
+        pid=400,name="docker",argv={"docker","exec","-it","web","bash"}
+    }}
+    mock.json.decode = function() return dockerInfo end
+    mock.process.run = function(argv, _, cb)
+        eq(argv[1],"tern")
+        cb({status=0,stdout="docker-proc"},cx)
+    end
+    pane={kind="terminal",program="zsh",running={line="docker exec -it web bash",ms=2000},cwd="/fixture"}
+    prompt="root@web123:/app#"
+    buffer={prompt}
+    scrollbackBuffer={prompt}
+    calls.ask.run(cx)
+    eq(view.mode,"terminal");eq(view.reason,"reason_container")
+    eq(view.options.background,false);eq(view.options.terminal,true)
+    event("close")
+    scrollbackBuffer, buffer = nil, nil
+end
+
+-- Local idle zsh switched to Current terminal tolerates pane.program changing
+-- to "sh" while Ask's own foreground script runs.
+do
+    mock.process.run = function(_, _, cb) cb({status=1,stdout=""},cx) end
+    mock.json.decode = nil
+    pane={kind="terminal",program="zsh",at_prompt=true,busy=false,cwd="/fixture"}
+    prompt="pp %"
+    buffer={prompt}
+    scrollbackBuffer={prompt}
+    calls.ask.run(cx)
+    eq(view.mode,"local")
+    event("mode",nil,view.modeTicket,"terminal")
+    eq(view.mode,"terminal")
+    event("ask","run fg on local zsh")
+    events.tool("loc-fg-1","printf OK",cx)
+    eq(view.phase,"approval")
+    local sentBefore = #sent
+    event("approve",nil,view.ticket)
+    eq(view.phase,"running");eq(#sent,sentBefore+1)
+    local cmdSent = sent[#sent][2]
+    local m1, m2 = cmdSent:match("'(ternask_[0-9a-f]+)' '([0-9a-f]+)'")
+    assert(m1 and m2)
+    -- Simulate Tern updating pane.program to "sh" and pane.busy=true while running.
+    pane.program = "sh"
+    pane.busy = true
+    scrollbackBuffer = {prompt, m1 .. m2 .. ":B", "OK", m1 .. m2 .. ":E:0"}
+    timers[150].f(cx)
+    eq(view.phase,"working")
+    eq(client.out[3],false)
+    assert(client.out[2]:find("OK",1,true)~=nil)
+    pane.program = "zsh"
+    pane.busy = false
+    events.done(cx)
+    event("close")
+    sent = {}
+    scrollbackBuffer, buffer = nil, nil
+end
+
 mock.process.run = previousRun
 mock.json.decode=nil
+pane={kind="agent",program="/bin/zsh",at_prompt=true,busy=false,cwd="/fixture"}
 calls.ask.run(cx)
 eq(view.mode,"chat");eq(view.ticket,nil);event("close")
 eq(#sent,0)

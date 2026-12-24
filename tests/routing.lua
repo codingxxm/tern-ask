@@ -1,6 +1,8 @@
 -- Resolve fixtures through the real target parser. No calls to Tern, ps or SSH.
 dofile("tests/catalog.lua")
 local target = dofile("target.luau")
+package.loaded["./target"] = target
+local detect = dofile("detect.luau")
 local count, pending, processInfo = 0, {}, nil
 local tern = {
     runtime = {os="macos"},
@@ -14,7 +16,7 @@ local tern = {
     end},
 }
 local env = setmetatable({require=function(name)
-    return assert(({tern=tern, ["./target"]=target})[name])
+    return assert(({tern=tern, ["./target"]=target, ["./detect"]=detect})[name])
 end}, {__index=_G})
 local routing = assert(loadfile("routing.luau", "t", env))()
 local function context()
@@ -173,4 +175,56 @@ end
 idle.pane = 33
 check(route(idle) == nil, "nonlocal shell")
 check(not route(idle,dest), "moved to a different host")
+
+-- Local container foreground inspection and terminal verification.
+local containerSrc = {kind="terminal", pane=22, line="docker exec -it app bash", busy=true, program="/bin/zsh", promptReady=false, cwd="/fixture"}
+local containerInfo = {pane=22, child={pid=401}, group=510, foreground={pid=510, name="docker", argv={"docker","exec","-it","app","bash"}}}
+do
+    local gotBase, gotMeta
+    processInfo = containerInfo
+    routing.inspect(containerSrc, context(), function(b, m) gotBase, gotMeta = b, m end)
+    local job = table.remove(pending, 1)
+    job.callback({status=0, stdout="process-info"}, context())
+    check(gotBase == nil and gotMeta.containerFg and gotMeta.containerFg.program == "docker"
+        and gotMeta.containerFg.identity == "510", "inspect detects local interactive container")
+    local termDest = {kind="terminal", via="container", program="docker", identity="510"}
+    check(route(containerSrc, termDest, process(containerInfo)), "verify terminal container target")
+    containerInfo.foreground.pid = 511
+    check(not route(containerSrc, termDest, process(containerInfo)), "verify rejects replaced container pid")
+end
+
+-- Terminal target backed by SSH verifies the underlying SSH process identity.
+do
+    local sshTerm = {kind="terminal", via="ssh", host="example", args={"-p","2222"}, identity="601"}
+    local sshInfo = {pane=22, child={pid=401}, group=601, foreground={pid=601, name="ssh", argv={"/usr/bin/ssh","-p","2222","example"}}}
+    check(route(src, sshTerm, process(sshInfo)), "verify terminal SSH target")
+    sshInfo.foreground.pid = 602
+    check(not route(src, sshTerm, process(sshInfo)), "verify rejects replaced terminal SSH pid")
+    check(route(src, {kind="terminal", via="manual"}), "manual terminal target verified on owned pane")
+end
+
+-- Background SSH probe parsing: host match, bastion text, failure/timeout.
+do
+    local probeDest = {kind="ssh", host="relay-box", args={"-p","2222"}}
+    local marker = "ternask_0123456789abcdef"
+    local gotProbe
+    routing.probe(probeDest, "/fixture", marker, context(), function(res) gotProbe = res end)
+    local job = table.remove(pending, 1)
+    check(job.argv[1] == "/usr/bin/ssh" and job.argv[2] == "-T", "probe uses non-interactive ssh -T")
+    check(table.concat(job.argv, " "):find("BatchMode=yes", 1, true) ~= nil, "probe enforces BatchMode=yes")
+    check(table.concat(job.argv, " "):find("StdinNull=yes", 1, true) ~= nil, "probe sets StdinNull=yes")
+    job.callback({status=0, stdout="\n" .. marker .. ":gpu-node-01\n"}, context())
+    check(gotProbe.ok == true and gotProbe.host == "gpu-node-01", "probe extracts remote hostname")
+
+    routing.probe(probeDest, "/fixture", marker, context(), function(res) gotProbe = res end)
+    job = table.remove(pending, 1)
+    job.callback({status=1, stdout="Welcome to JumpServer\nOpt> ", stderr=""}, context())
+    check(gotProbe.ok == false and gotProbe.bastion == true, "probe flags bastion banner")
+
+    routing.probe(probeDest, "/fixture", marker, context(), function(res) gotProbe = res end)
+    job = table.remove(pending, 1)
+    job.callback({status=255, stdout="", stderr="Permission denied", timed_out=false}, context())
+    check(gotProbe.ok == false and not gotProbe.bastion, "probe reports unavailable background channel")
+end
+
 print(count.." terminal routing checks passed")

@@ -73,6 +73,9 @@ local function view(phase, auto, ticket, progress)
     end
     assert(message({data = {op = "view", token = "fixture", phase = phase,
         mode = mode, target = target, auto = auto, ticket = ticket, rows = rows,
+        reason = progress.reason, preference = progress.preference,
+        options = progress.options, modeTicket = progress.modeTicket,
+        allowIdleSession = progress.allowIdleSession,
         elapsed = progress.elapsed, canInterrupt = progress.canInterrupt,
         interrupting = progress.interrupting, context = progress.context}}).ok)
     local actions, labels, nodes = {}, {}, {}
@@ -282,4 +285,101 @@ chat.key(s, {name = "escape"})
 expect("close")
 chat.unmount(s)
 expect()
+
+-- Mode picker, bilingual detection reasons, foreground warnings and terminal interrupt.
+local s2 = chat.init(cx, {"picker-fixture"})
+local function listen2()
+    local request = {data = {op = "input", token = "picker-fixture"}}
+    function request:reply(data)
+        table.insert(sent, data)
+        if data.op ~= "close" then listen2() end
+    end
+    assert(message(request) == nil)
+end
+listen2()
+local function view2(phase, auto, ticket, progress)
+    progress = progress or {}
+    local mode, rows = progress.mode or "terminal", progress.rows or {}
+    if not progress.rows and (phase == "approval" or phase == "running") then
+        rows[1] = {kind = "tool", key = "t1", mode = mode,
+            status = phase == "approval" and "pending" or "running", command = progress.command or "uname -a"}
+    end
+    assert(message({data = {op = "view", token = "picker-fixture", phase = phase,
+        mode = mode, target = progress.target or "vm-10-186-ubuntu",
+        reason = progress.reason, preference = progress.preference or "auto",
+        options = progress.options or {background = true, terminal = true},
+        modeTicket = progress.modeTicket, allowIdleSession = progress.allowIdleSession,
+        auto = auto, ticket = ticket, rows = rows,
+        elapsed = progress.elapsed, canInterrupt = progress.canInterrupt,
+        interrupting = progress.interrupting, context = progress.context}}).ok)
+    local actions, labels = {}, {}
+    local function visit(node)
+        if node.label then table.insert(labels, node.label) end
+        if node.click then
+            local act, value = node.click:match("^([%w_]+)=(.+)$")
+            act = act or node.click
+            actions[act] = function()
+                chat.event(s2, {ev = "action", act = act, value = value}, cx)
+            end
+        end
+        for _, child in ipairs(node.children or {}) do visit(child) end
+    end
+    local rendered = chat.view(s2)
+    visit(rendered.main)
+    visit(rendered.dock)
+    return actions, table.concat(labels, " ")
+end
+
+-- Check live bilingual rendering for Auto + Bastion detected, and idle pre-auth gate.
+locale = "zh"
+local pActions, pZh = view2("idle", false, "tk1", {reason = "reason_bastion", modeTicket = "mt1", allowIdleSession = false})
+assert(pZh:find(catalogs.zh.ui_terminal, 1, true) and pZh:find(catalogs.zh.reason_bastion, 1, true))
+assert(not pActions.enable_session, "idle enable_session must stay hidden before first terminal approval")
+assert(pActions.mode_picker, "mode picker toggle visible while idle")
+
+locale = "en"
+local _, pEn = view2("idle", false, "tk1", {reason = "reason_bastion", modeTicket = "mt1", allowIdleSession = true})
+assert(pEn:find(catalogs.en.ui_terminal, 1, true) and pEn:find(catalogs.en.reason_bastion, 1, true))
+
+-- Opening mode picker, closing with Escape without closing chat, then selecting a mode.
+locale = "zh"
+local closedActs = view2("idle", false, "tk1", {reason = "reason_bastion", modeTicket = "mt2", allowIdleSession = false})
+closedActs.mode_picker()
+-- Escape closes the open picker without sending op=close.
+chat.key(s2, {name = "escape"})
+expect()
+-- Reopen picker and click Forced Background.
+local reopened = view2("idle", false, "tk1", {reason = "reason_bastion", modeTicket = "mt3", allowIdleSession = false})
+reopened.mode_picker()
+local openActs, openText = {}, {}
+local function collectPicker(node)
+    if node.label then table.insert(openText, node.label) end
+    if node.click then
+        local act, value = node.click:match("^([%w_]+)=(.+)$")
+        act = act or node.click
+        openActs[act] = function() chat.event(s2, {ev = "action", act = act, value = value}, cx) end
+    end
+    for _, child in ipairs(node.children or {}) do collectPicker(child) end
+end
+collectPicker(chat.view(s2).dock)
+assert(openActs.mode_auto and openActs.mode_background and openActs.mode_terminal and openActs.mode_chat)
+openActs.mode_background()
+local modeEvt = assert(table.remove(sent, 1))
+assert(modeEvt.op == "mode" and modeEvt.value == "background" and modeEvt.ticket == "mt3")
+expect()
+
+-- Terminal approval shows foreground warning; running shows hint and active Interrupt button.
+local termApp, termAppText = view2("approval", false, "t-app", {mode = "terminal", reason = "reason_bastion"})
+assert(termAppText:find(catalogs.zh.ui_terminal_confirm, 1, true))
+assert(termApp.approve and termApp.approve_session and termApp.deny)
+local termRun, termRunText = view2("running", false, "t-run", {
+    mode = "terminal", reason = "reason_bastion", elapsed = 5, canInterrupt = true,
+})
+assert(termRunText:find(catalogs.zh.ui_terminal_running, 1, true))
+assert(termRunText:find(catalogs.zh.ui_terminal_running_hint, 1, true))
+assert(termRun.interrupt, "terminal mode must expose Interrupt command button when canInterrupt=true")
+termRun.interrupt()
+expect("interrupt", "t-run")
+chat.unmount(s2)
+
 print("Ask modes, targets, command previews, output folding, approvals, timers, interrupts and stale input checks passed")

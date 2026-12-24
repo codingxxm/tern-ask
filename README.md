@@ -33,15 +33,23 @@ Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly**
 
 ## Where commands run
 
-| Mode in the chat | How Ask chooses the target |
+The bottom mode selector lets you switch freely while idle between **Auto** (default), **Background**, **Current terminal**, and **Chat only**. The status line shows the active execution mode, target, and detection reason.
+
+| Effective mode | When Auto selects it |
 | --- | --- |
-| **Local execution** | An idle local shell at a recognized prompt. Each command runs in a fresh process in the terminal’s working directory. |
-| **Background SSH** | A recognized SSH login. Each command runs on the displayed login host over a separate channel. |
-| **Chat only** | The target is unclear or the foreground program is busy. You can still ask about visible output. The model gets no execution tool. |
+| **Local background** | An idle local shell at a recognized prompt. Each command runs in a fresh background process in the terminal’s working directory. |
+| **Background SSH** | Direct OpenSSH or ProxyJump sessions whose background exec channel reaches the same host as the current prompt. |
+| **Current terminal** | Interactive bastions (such as JumpServer menus and secondary auth), nested SSH sessions, container shells (`docker exec -it`, `podman`, `kubectl exec -it`), or SSH sessions whose background channel is unavailable or lands on a different host. |
+| **Chat only** | The target cannot be safely verified or the foreground program is busy. The model gets no execution tool. |
 
-Ask checks the source pane’s foreground process with `tern process`. On macOS and Linux it can also recognize a wrapper with one direct `ssh alias` child in the same process group. When the process API is unavailable, a simple SSH launch line can identify the login. A prompt alone cannot select a host.
+Ask checks the source pane’s foreground process with `tern process`, local session history (never sent to the model), prompt identity, and a lightweight read-only SSH probe when needed. On macOS and Linux it can also recognize a wrapper with one direct `ssh alias` child in the same process group. A prompt alone never selects an SSH host, and ordinary SSH aliases are never misclassified as bastions just by name.
 
-If automatic detection fails in a locally hosted pane, enter **`/ssh work`** or **`/ssh user@host`** in a chat-only conversation. This starts a fresh model session with the chosen SSH destination. Use an OpenSSH config alias for custom options. Verify the target before allowing commands. A failed SSH connection never triggers local execution.
+**Safety guardrails:**
+- Switching modes, entering Current terminal automatically, or changing targets always clears session auto-approval and requires explicit approval for the first command.
+- In **Background** mode, a background SSH failure reports an error with a hint to switch to **Current terminal** — it never silently writes to the foreground terminal.
+- In **Current terminal** mode, scripts run in a POSIX `sh` subshell with split cryptographic markers (zero remote installation), and **Interrupt command** re-verifies that the command is still running before sending `Ctrl+C`.
+
+You can type **`/ssh work`** or **`/ssh user@host`** in any locally hosted pane to bind or rebind a background SSH target (resetting session approval and model context). Use an OpenSSH config alias for custom options. Verify the target before allowing commands. A failed SSH connection never triggers local execution.
 
 ## Where the agent runs
 

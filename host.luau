@@ -5,6 +5,18 @@ local t = require("./i18n")
 local context = require("./context")
 local blocks = {}
 local editorId = "dock.composer.draft"
+local choices = {"auto", "background", "terminal", "chat"}
+local titles = {
+    auto = "ui_mode_auto",
+    background = "ui_mode_background",
+    terminal = "ui_mode_terminal",
+    chat = "chat_only",
+}
+
+local function available(s, value)
+    return value == "auto" or value == "chat"
+        or ((value == "background" or value == "terminal") and s.options and s.options[value] == true)
+end
 
 -- Keep offsets in UTF-16, as Tern does. Lua substrings use byte positions.
 local function units(text)
@@ -42,6 +54,7 @@ local function expectPoll(s)
         s.watch = nil
         if s.closed or s.closing or s.waiting then return end
         s.phase, s.ticket, s.queue, s.auto = "lost", nil, {}, false
+        s.picking, s.switching = false, false
         table.insert(s.rows, {kind = "notice", text = t("ui_disconnected")})
         s.cx:render()
     end)
@@ -60,7 +73,8 @@ local function deliver(s, data)
 end
 
 local function ask(s, text)
-    if s.closing or s.phase ~= "idle" or not text:find("%S") then return false end
+    if s.closing or s.switching or s.phase ~= "idle" or not text:find("%S") then return false end
+    s.picking = false
     s.draft, s.cursor, s.phase = "", 0, "working"
     deliver(s, {op = "ask", text = text})
 end
@@ -78,6 +92,7 @@ end
 
 local function decide(s, op)
     if s.phase ~= "approval" or not s.ticket or s.decided == s.ticket then return false end
+    if op == "approve_session" and not s.allowSession then return false end
     if op ~= "deny" and not pendingCommand(s) then return false end
     s.decided = s.ticket
     deliver(s, {op = op, ticket = s.ticket})
@@ -101,6 +116,10 @@ local function escape(s)
 end
 
 local function key(s, k)
+    if s.picking and k.name == "escape" then
+        s.picking, s.hasComposer, s.serial = false, false, s.serial + 1
+        return
+    end
     if k.name == "escape" then return escape(s) end
     if k.name == "enter" and k.ctrl and not (k.alt or k.meta or k.shift) then
         return decide(s, "approve")
@@ -136,14 +155,29 @@ local function event(s, ev, cx)
     if ev.ev == "action" then
         if ev.act == "submit" then ask(s, s.draft)
         elseif ev.act == "back" then escape(s)
-        elseif not s.closing and ev.value == tostring(s.serial) then
-            if ev.act == "approve" or ev.act == "deny" or ev.act == "approve_session" then
+        elseif not s.closing and not s.switching and ev.value == tostring(s.serial) then
+            local choice = ev.act and ev.act:match("^mode_(%w+)$")
+            if s.phase == "idle" and s.modeTicket and choice then
+                if choice == "picker" then
+                    s.picking = not s.picking
+                elseif s.picking and available(s, choice) then
+                    s.picking = false
+                    if choice ~= s.preference then
+                        s.switching = true
+                        deliver(s, {op = "mode", value = choice, ticket = s.modeTicket})
+                    end
+                else
+                    return
+                end
+                s.serial = s.serial + 1
+                if not s.picking then s.hasComposer = false end
+            elseif ev.act == "approve" or ev.act == "deny" or ev.act == "approve_session" then
                 decide(s, ev.act)
             elseif ev.act == "interrupt" and s.phase == "running" and s.canInterrupt and s.ticket
                 and not (s.interrupting or s.interruptRequested or s.stopping) then
                 s.interruptRequested = true
                 deliver(s, {op = "interrupt", ticket = s.ticket})
-            elseif ev.act == "enable_session" and s.phase == "idle" and not s.auto and s.ticket then
+            elseif ev.act == "enable_session" and s.phase == "idle" and not s.auto and s.allowIdleSession and s.ticket then
                 deliver(s, {op = ev.act, ticket = s.ticket})
             elseif ev.act == "revoke_session" and s.auto then
                 deliver(s, {op = ev.act})
@@ -161,7 +195,14 @@ end
 local function modeTitle(mode)
     if mode == "local" then return t("ui_local") end
     if mode == "ssh" then return t("ui_ssh") end
+    if mode == "terminal" then return t("ui_terminal") end
     return t("chat_only")
+end
+
+local function reasonLabel(reason)
+    if type(reason) ~= "string" or reason == "" then return nil end
+    if reason:sub(1, 7) == "reason_" then return t(reason) end
+    return reason
 end
 
 local function language(mode)
@@ -234,6 +275,18 @@ local function duration(seconds)
     return string.format("%02d:%02d", minutes, seconds % 60)
 end
 
+local function picker(s)
+    local buttons = {}
+    for _, choice in ipairs(choices) do
+        table.insert(buttons, ui.button(t(titles[choice]), {
+            size = "sm", variant = "quiet", on = s.preference == choice,
+            disabled = not available(s, choice),
+            actions = {click = "mode_" .. choice .. "=" .. s.serial},
+        }))
+    end
+    return ui.node("row", {key = "modes", gap = "xs", wrap = true, responsive = false}, buttons)
+end
+
 local function dock(s)
     local children, bar = {}, {}
     local idle, lost, running = s.phase == "idle", s.phase == "lost", s.phase == "running"
@@ -247,25 +300,33 @@ local function dock(s)
             end
             table.insert(bar, ui.node("col", {grow = 1}))
             table.insert(bar, button(t("ui_deny"), "deny=" .. s.serial, false, {"esc"}))
-            table.insert(bar, button(t("ui_allow_session"), "approve_session=" .. s.serial))
-            table.insert(bar, button(t("ui_allow_once"), "approve=" .. s.serial, true, {"ctrl","enter"}))
+            if s.allowSession then
+                table.insert(bar, button(t("ui_allow_session"), "approve_session=" .. s.serial))
+            end
+            table.insert(bar, button(t("ui_allow_once"), "approve=" .. s.serial, true, {"ctrl", "enter"}))
         end
     end
     if idle then
         table.insert(children, ui.node("editor", {
             key = "draft", text = s.draft, cursor = s.cursor, maxLines = 5,
             placeholder = #s.rows == 0 and t("ui_ask") or t("ui_follow_up"),
-            sendable = true,
+            sendable = not s.switching,
         }))
     end
     if #bar == 0 then
-        if lost then
+        if idle and s.modeTicket then
+            table.insert(bar, button(t(titles[s.preference]) .. (s.picking and " ▴" or " ▾"),
+                "mode_picker=" .. s.serial))
+        elseif lost then
             table.insert(bar, ui.badge(t("ui_stopped"), "warning"))
         elseif not idle then
             local label = t("ui_answering")
             if running then
                 local connecting = s.mode == "ssh" and not s.canInterrupt
-                local action = s.interrupting and t("ui_sent_interrupt") or (connecting and t("ui_connecting") or t("ui_running"))
+                local action = s.interrupting and t("ui_sent_interrupt")
+                    or s.mode == "terminal" and t("ui_terminal_running")
+                    or connecting and t("ui_connecting")
+                    or t("ui_running")
                 label = t("ui_elapsed", {action = action, duration = duration(s.elapsed or 0)})
             end
             if s.stopping then label = t("ui_stopping") end
@@ -277,7 +338,7 @@ local function dock(s)
         table.insert(bar, ui.node("col", {grow = 1}))
         if s.auto and not lost then
             table.insert(bar, button(t("ui_revoke"), "revoke_session=" .. s.serial))
-        elseif idle and s.ticket then
+        elseif idle and s.ticket and s.allowIdleSession then
             table.insert(bar, button(t("ui_allow_session"), "enable_session=" .. s.serial))
         end
         if running and s.canInterrupt and s.ticket and not s.interrupting and not s.stopping then
@@ -288,13 +349,21 @@ local function dock(s)
         if idle then table.insert(bar, button(t("ui_send"), "submit", true, {"enter"})) end
     end
     if not lost then
-        -- Keep the destination visible through approval and execution. Let
-        -- long hostnames and paths wrap independently of the action buttons.
+        -- Keep the destination and reason visible through approval and execution.
+        -- Let long hostnames and paths wrap independently of the action buttons.
         local style = s.phase == "approval" and "strong warning" or "strong accent"
         local spans = {ui.span(modeTitle(s.mode), style)}
         if s.target ~= "" then table.insert(spans, ui.span(" · " .. s.target, "strong")) end
+        local reasonText = reasonLabel(s.reason)
+        if reasonText then table.insert(spans, ui.span(" · " .. reasonText, "muted")) end
         if s.context then table.insert(spans, ui.span(" · " .. context.label(s.context, t), "muted")) end
         table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
+        if s.mode == "terminal" and (s.phase == "approval" or running) then
+            local guidance = t(running and "ui_terminal_running_hint" or "ui_terminal_confirm")
+            table.insert(children, ui.node("text", {key = "foreground", wrap = "char",
+                spans = {ui.span(guidance, "strong warning")}}))
+        end
+        if idle and s.modeTicket and s.picking then table.insert(children, picker(s)) end
     end
     table.insert(children, ui.node("row", {key = "bar", gap = "sm", align = "center", wrap = true,
         composerPart = "bar", responsive = false, hostChips = {}}, bar))
@@ -306,7 +375,7 @@ tern.block.define("chat", {
     mode = "inline", chat = true, font = "sans", features = {"edit","send"},
     init = function(cx, args)
         local s = {token = args[1], cx = cx, rows = {}, phase = "idle", mode = "chat", target = "",
-            queue = {}, draft = "", cursor = 0, serial = 0, auto = false}
+            preference = "auto", options = {}, queue = {}, draft = "", cursor = 0, serial = 0, auto = false}
         if s.token then blocks[s.token] = s end
         expectPoll(s)
         return s
@@ -333,18 +402,33 @@ tern.on("message", function(ev)
     local s = blocks[d.token]
     if not s then return {ok = false} end
     if d.op == "view" then
-        local mode = (d.mode == "local" or d.mode == "ssh") and d.mode or "chat"
+        local mode = (d.mode == "local" or d.mode == "ssh" or d.mode == "terminal") and d.mode or "chat"
         local target = d.target or ""
-        if d.ticket ~= s.ticket or d.auto ~= s.auto or d.canInterrupt ~= s.canInterrupt
-            or d.interrupting ~= s.interrupting or mode ~= s.mode or target ~= s.target then
+        local preference = titles[d.preference] and d.preference or "auto"
+        local allowSession = mode ~= "chat"
+        local allowIdleSession = allowSession and (mode ~= "terminal" or d.allowIdleSession == true)
+        local options = d.options or {}
+        local ticket = mode ~= "chat" and d.ticket or nil
+        local auto = allowSession and d.auto == true
+        local canInterrupt = d.canInterrupt == true
+        if ticket ~= s.ticket or auto ~= s.auto or canInterrupt ~= s.canInterrupt
+            or d.interrupting ~= s.interrupting or mode ~= s.mode or target ~= s.target
+            or d.phase ~= s.phase or d.modeTicket ~= s.modeTicket or preference ~= s.preference
+            or d.reason ~= s.reason or allowSession ~= s.allowSession
+            or allowIdleSession ~= s.allowIdleSession
+            or not s.options or options.background ~= s.options.background
+            or options.terminal ~= s.options.terminal then
             s.serial = s.serial + 1
+            s.picking = false
         end
-        s.elapsed, s.canInterrupt, s.interrupting = d.elapsed, d.canInterrupt, d.interrupting
+        s.preference, s.options, s.modeTicket, s.reason = preference, options, d.modeTicket, d.reason
+        s.allowSession, s.allowIdleSession, s.switching = allowSession, allowIdleSession, false
+        s.elapsed, s.canInterrupt, s.interrupting = d.elapsed, canInterrupt, d.interrupting
         s.interruptRequested = nil
-        s.auto = mode ~= "chat" and d.auto == true
+        s.auto = auto
         s.context = d.context
         s.rows, s.phase, s.mode, s.target = d.rows, d.phase, mode, target
-        s.ticket = mode ~= "chat" and d.ticket or nil
+        s.ticket = ticket
         if s.phase == "idle" or s.phase == "lost" then s.stopping = nil end
         s.cx:render()
         return {ok = true}

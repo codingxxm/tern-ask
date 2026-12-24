@@ -1,9 +1,9 @@
 schema = 1
 id = "tern-ask"
 name = "Ask"
-version = "5.1.1"
+version = "5.2.0"
 icon = "sparkle"
-description = "Ask about any terminal in Tern. Use Carly’s model, review local or SSH commands and follow the results in chat."
+description = "Ask about any terminal in Tern. Use Carly’s model, auto-detect local, SSH or bastion shells, review commands and follow results in chat."
 locales = "locales"
 default_locale = "en"
 window = "window.luau"
@@ -16,7 +16,7 @@ icon = "sparkle"
 palette = false
 
 [l10n.zh]
-description = "在 Tern 的本机或 SSH 终端里提问，沿用 Carly 的模型设置。在对话里审批后台命令并查看结果。"
+description = "在 Tern 的本机、SSH 或堡垒机终端里提问，沿用 Carly 的模型设置。自动识别执行模式，审批命令并查看实时结果。"
 
 [l10n.zh.blocks.chat]
 title = "Ask"
