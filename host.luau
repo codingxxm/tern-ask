@@ -4,7 +4,10 @@ local ui = tern.ui
 local t = require("./i18n")
 local context = require("./context")
 local remote = require("./remote")
+local journalUI = require("./journalui")
+local watchUI = require("./watchui")
 local blocks = {}
+local sourceui = require("./sourceui")
 local editorId = "dock.composer.draft"
 local revisionId = "dock.composer.revision"
 local choices = {"auto", "background", "terminal", "chat"}
@@ -138,10 +141,33 @@ local function escape(s)
 end
 
 local function key(s, k)
+    if s.journal then
+        if s.switching then return end
+        if k.name == "escape" then
+            local action = s.confirmHistory and "cancel" or s.journal.selected and "list" or "back"
+            return journalUI.action(s, action, deliver)
+        end
+        if s.confirmHistory or s.journal.selected then return false end
+        if k.name == "enter" then return journalUI.find(s, deliver, s.journalSearch.draft) end
+    end
+    if s.confirmWatch and k.name == "escape" then
+        s.confirmWatch, s.hasComposer, s.serial = false, false, s.serial + 1
+        return
+    end
     if s.menu and k.name == "escape" then s.menu = false; s.hasComposer = false; return end
+    if s.sourceReview and k.name == "escape" then
+        deliver(s, {op="attachment", value="srccancel", ticket=s.modeTicket, rev=s.attachRev or 0})
+        return
+    end
     if (s.attaching or s.previewing) and k.name == "escape" then
         s.attaching, s.previewing, s.hasComposer = false, false, false
         s.serial = s.serial + 1
+        return
+    end
+    if k.name == "escape" and s.monitor and s.monitor.config and not s.watchFolded
+        and s.modeTicket and not s.switching and not s.picking then
+        s.switching, s.hasComposer = true, false
+        deliver(s, {op="watch", value="rules", ticket=s.modeTicket})
         return
     end
     if s.revision and k.name == "enter" and not k.shift then
@@ -157,7 +183,7 @@ local function key(s, k)
         return decide(s, "approve")
     end
     if s.phase ~= "idle" and not s.revision then return false end
-    s = s.revision or s
+    s = s.journalSearch or s.revision or s
     local pos = offset(s.draft, s.cursor)
     if k.name == "enter" then
         if k.shift then edit(s, pos, pos, "\n") else return ask(s, s.draft) end
@@ -185,12 +211,35 @@ local function key(s, k)
 end
 
 local function event(s, ev, cx)
+    local h = ev.ev == "action" and ev.act and ev.act:match("^history_([%w_]+)$")
+    if h then
+        if s.phase == "idle" and not s.switching and not s.closing and s.modeTicket
+            and ev.value == tostring(s.serial) then journalUI.action(s, h, deliver) end
+        return
+    elseif s.journal then
+        if ev.id == journalUI.editor and not s.journal.selected and not s.confirmHistory then
+            local field = s.journalSearch
+            if ev.ev == "focus" then cx:frame({{"focus", ev.id}})
+            elseif ev.ev == "send" then journalUI.find(s, deliver, ev.text)
+            elseif ev.ev == "edit" and ev.len == units(field.draft) then
+                edit(field, offset(field.draft, ev.from), offset(field.draft, ev.to), ev.text, ev.cursor)
+            end
+        end
+        return
+    end
     if ev.ev == "action" then
-        if ev.act == "submit" then ask(s, s.draft)
+        if ev.act and ev.act:match("^failure_") and s.failure and s.failure.id == ev.value
+            and s.phase == "idle" and not s.switching and not s.draft:find("^%s*!") then
+            s.switching = true
+            deliver(s, {op="diagnose", choice=ev.act:sub(9), id=ev.value, ticket=s.modeTicket})
+        elseif ev.act == "receipt" then
+            if s.openReceipt == ev.value then s.openReceipt = nil else s.openReceipt = ev.value end
+        elseif ev.act == "submit" then ask(s, s.draft)
         elseif ev.act == "back" then escape(s)
         elseif ev.act == "hide" and not s.closing and s.phase ~= "lost" then
             deliver(s, {op = "hide"})
         elseif ev.act == "conversations" and s.phase == "idle" then
+            s.confirmWatch = false
             s.menu, s.picking, s.attaching, s.previewing = not s.menu, false, false, false
         elseif (ev.act == "new_chat" or ev.act == "end_chat") and s.menu and s.phase == "idle" then
             s.menu = false
@@ -199,15 +248,54 @@ local function event(s, ev, cx)
             and ev.value == (s.zoomed and "split" or "full") then
             deliver(s, {op = "layout", value = ev.value})
         elseif not s.closing and not s.switching and ev.value == tostring(s.serial) then
+            local actionWatch = ev.act and ev.act:match("^watch_(%w+)$")
+            if actionWatch and s.phase == "idle" and s.modeTicket then
+                if actionWatch ~= "start" and not s.monitor then return end
+                if actionWatch == "close" or actionWatch == "cancel" or actionWatch == "fold" then
+                    s.attaching, s.picking, s.menu = false, false, false
+                    if actionWatch == "fold" then
+                        s.watchFolded = not s.watchFolded
+                        if not s.watchFolded then s.previewing = false end
+                    end
+                    s.confirmWatch, s.hasComposer, s.serial = actionWatch == "close", false, s.serial + 1
+                    return
+                end
+                if actionWatch == "clear" and not s.confirmWatch then return end
+                if s.previewing and s.monitor and ((actionWatch == "show" and s.monitor.expanded and not s.monitor.summary)
+                    or (actionWatch == "summary" and s.monitor.summary)) then
+                    s.previewing, s.hasComposer, s.serial = false, false, s.serial + 1
+                    return
+                end
+                s.confirmWatch = false
+                s.menu, s.picking, s.attaching, s.previewing = false,false,false,false
+                if actionWatch=="text" or actionWatch=="streak" then
+                    if s.draft~="" then return cx:toast("warning",t("ui_watch_draft")) end
+                    s.draft=actionWatch=="text" and "/watch alert text " or "/watch alert streak 5 "
+                    s.cursor, s.hasComposer=units(s.draft),false
+                    return
+                end
+                s.switching = true
+                deliver(s, {op="watch", value=actionWatch, ticket=s.modeTicket})
+                s.serial, s.hasComposer = s.serial + 1, false
+                return
+            end
+            s.confirmWatch = false
             local choice = ev.act and ev.act:match("^mode_(%w+)$")
             local action = ev.act and ev.act:match("^attach_(%w+)$")
             if s.phase == "idle" and s.modeTicket and action then
                 s.picking, s.menu = false, false
-                if action == "picker" then
+                if action:sub(1,3) == "src" then
+                    s.attaching, s.previewing, s.switching = false, false, true
+                    deliver(s, {op="attachment",value=action,ticket=s.modeTicket,rev=s.attachRev or 0})
+                elseif action == "picker" then
                     s.attaching, s.previewing = not s.attaching, false
+                elseif action == "preview" and s.attachment and s.attachment.kind == "live" and not s.previewing then
+                    s.switching = true
+                    deliver(s, {op = "attachment", value = "preview", ticket = s.modeTicket})
                 elseif action == "preview" and s.attachment and s.attachment.text then
                     s.attaching, s.previewing = false, not s.previewing
-                elseif action == "none" or s.attaching and (action == "screen" or action == "selection"
+                elseif action == "none" or action == "off" or action == "live"
+                    or s.attaching and (action == "screen" or action == "selection"
                     or action == "last" and s.canReadLast) then
                     s.attaching, s.previewing, s.switching = false, false, true
                     deliver(s, {op = "attachment", value = action, ticket = s.modeTicket})
@@ -322,6 +410,34 @@ local function largeCommand(cmd)
     return #cmd > 200 or cmd:find("\n", 1, true) ~= nil
 end
 
+local function receiptRow(s, items, id, r)
+    local parts = {r.at}
+    if r.private then table.insert(parts, t("ui_receipt_private"))
+    elseif not r.count then table.insert(parts, t("ui_receipt_empty"))
+    else
+        local labels = {selection="ui_attach_selection", screen="ui_attach_screen", last="ui_attach_last", scroll="ui_sources_scroll", watch="ui_watch_sample", panes="ui_sources_panes"}
+        table.insert(parts, labels[r.kind] and t(labels[r.kind]) or t("ui_receipt_detail"))
+        table.insert(parts, t("ui_attach_lines", {count=tostring(r.count)}))
+        if r.hidden > 0 then table.insert(parts, t("ui_receipt_hidden", {count=tostring(r.hidden)})) end
+        if r.clipped then table.insert(parts, t("ui_attach_clipped")) end
+        if r.same then table.insert(parts, t("ui_receipt_same"))
+        elseif r.added then table.insert(parts, t("ui_receipt_new", {count=tostring(r.added)})) end
+        if r.expired then table.insert(parts, t("ui_receipt_expired")) end
+    end
+    local full = s.openReceipt == id
+    table.insert(items, ui.button((full and "▾ " or "▸ ") .. table.concat(parts, " · "), {
+        key = "receipt" .. id, size="sm", variant="quiet", actions={click="receipt=" .. id},
+    }))
+    if full then
+        local details = {r.source, modeTitle(r.mode)}
+        if r.target and r.target ~= "" then table.insert(details, t("ui_receipt_target") .. " " .. r.target) end
+        if r.dir then table.insert(details, t("ui_receipt_dir") .. " " .. r.dir) end
+        table.insert(items, ui.node("text", {key=id .. "-info", wrap="char",
+            spans={ui.span(t("ui_receipt_detail") .. " · " .. table.concat(details, " · "), "muted")}}))
+        if r.text then table.insert(items, ui.node("code", {key=id .. "-snapshot", text=r.text, lang="text", wrap=true})) end
+    end
+end
+
 local function transcript(s)
     local items = {}
     for i, row in ipairs(s.rows) do
@@ -347,13 +463,21 @@ local function transcript(s)
                 side = user and "end" or "start", author = user and t("ui_you") or "Ask",
                 actions = {{act = "copy", title = t("ui_copy")}},
             }, {body}))
+            if user and row.receipt then receiptRow(s, items, id, row.receipt) end
         end
+    end
+    if s.phase == "idle" and s.sourceReview and not s.draft:find("^%s*!") then
+        sourceui.transcript(ui, items, s.sourceReview)
     end
     -- A long preview scrolls with the transcript instead of pushing the
     -- editor offscreen. Never parse terminal output as Markdown.
     if s.phase == "idle" and s.previewing and s.attachment and s.attachment.text and not s.draft:find("^%s*!") then
+        if s.attachment.kind == "live" then
+            table.insert(items, ui.node("text", {key = "refresh", spans = {ui.span(t("ui_live_refresh"), "muted")}}))
+        end
         table.insert(items, ui.node("code", {key = "attachment", text = s.attachment.text, lang = "text", wrap = true}))
     end
+    watchUI.transcript(s, items)
     return ui.col(items)
 end
 
@@ -385,44 +509,74 @@ local function picker(s)
     return ui.node("row", {key = "modes", gap = "xs", wrap = true, responsive = false}, buttons)
 end
 
-local sourceLabels = {selection = "ui_attach_selection", screen = "ui_attach_screen",
-    last = "ui_attach_last", none = "ui_attach_none"}
+local sourceLabels = {watch = "ui_watch_sample", live = "ui_live", off = "ui_live_off", selection = "ui_attach_selection", screen = "ui_attach_screen",
+    last = "ui_attach_last", none = "ui_attach_none", scroll = "ui_sources_scroll", panes = "ui_sources_panes"}
 
-local function attachmentRow(s)
+local function attachmentRow(s, inlineStatus)
     local a = s.attachment
     local function buttonFor(key, label, action, icon)
         return ui.button(label, {key = key, size = "sm", variant = "quiet", icon = icon,
             actions = {click = "attach_" .. action .. "=" .. s.serial}})
     end
     local buttons = {}
+    local function add(key,label,action)
+        table.insert(buttons,buttonFor(key,label,action))
+    end
     if s.draft:find("^%s*!") then
         table.insert(buttons, ui.badge(t("ui_attach_none"), "muted"))
+    elseif s.sourceReview then
+        sourceui.buttons(s.sourceReview,add)
     elseif s.attaching then
-        for _, option in ipairs({"selection", "last", "screen", "none"}) do
+        for _, option in ipairs({"live", "selection", "last", "screen", "none", "off"}) do
             if option ~= "last" or s.canReadLast then
-                table.insert(buttons, buttonFor(option, t(sourceLabels[option]), option))
+                local label = option == "live" and t("ui_live_on") or option == "off" and t("ui_live_disable")
+                    or option == "screen" and t("ui_snapshot") or t(sourceLabels[option])
+                table.insert(buttons, buttonFor(option, label, option))
             end
         end
+        if a and a.kind ~= "off" then sourceui.options(add) end
         table.insert(buttons, buttonFor("cancel", t("ui_attach_cancel"), "picker"))
 
     else
         local label = a and t(sourceLabels[a.kind]) or t("ui_attach_add")
-        if a and a.text then
-            local count = a.count == 1 and t("ui_attach_line") or t("ui_attach_lines", {count = tostring(a.count)})
+        if a and a.kind ~= "live" and a.text then
+            local count = watchUI.lineCount(a.count)
             label = label .. " · " .. count
             if a.clipped then label = label .. " · " .. t("ui_attach_clipped") end
         end
         table.insert(buttons, buttonFor("picker", label .. " ▾", "picker", "layers"))
-        if a and a.text then
-            table.insert(buttons, buttonFor("preview", t(s.previewing and "ui_attach_hide" or "ui_attach_preview"), "preview"))
-            table.insert(buttons, buttonFor("remove", t("ui_attach_remove"), "none"))
+        if a and (a.kind == "live" or a.text) then
+            table.insert(buttons, buttonFor("preview", t(s.previewing and "ui_attach_hide" or "ui_attach_preview"), "preview", "eye"))
+            if a.kind == "live" then
+                if not s.monitor then table.insert(buttons, buttonFor("remove", t("ui_live_disable"), "off")) end
+            else
+                table.insert(buttons, buttonFor("remove", t("ui_attach_remove"), "none"))
+            end
+        elseif a and a.kind == "off" then
+            table.insert(buttons, buttonFor("enable", t("ui_live_on"), "live"))
         end
+    end
+    if inlineStatus then
+        table.insert(buttons,ui.node("col",{grow=1}))
+        local spans = {ui.span(t("ui_watch_readonly"),"accent")}
+        if s.target ~= "" then table.insert(spans,ui.span(" · " .. s.target,"muted")) end
+        table.insert(buttons,ui.node("text",{key="context",spans=spans,wrap="char",
+            title=t(s.sourceBusy and "ui_busy" or "ui_readonly")}))
+    end
+    if not s.monitor and not s.attaching and not s.sourceReview and not s.separateSource then
+        table.insert(buttons,ui.node("col",{grow=1}))
+        table.insert(buttons,watchUI.start(s))
     end
     return ui.node("row", {key = "attachments", gap = "xs", wrap = true, responsive = false}, buttons)
 end
 
 local function dock(s)
     local children, bar = {}, {}
+    local evidence = s.sourceReview or (s.attachment and (s.attachment.kind == "scroll" or s.attachment.kind == "panes"))
+    evidence = evidence or (s.attachment and s.attachment.kind == "watch")
+    local inlineStatus = s.phase=="idle" and s.monitor and s.modeTicket and s.readOnly
+        and not (s.attaching or evidence or s.separateSource or s.production or s.route
+            or s.probed or s.inferred or s.journalAuto or s.context)
     local idle, lost, running = s.phase == "idle", s.phase == "lost", s.phase == "running"
     if s.phase == "approval" and s.decided ~= s.ticket and s.ticket then
         local cmd = pendingCommand(s)
@@ -459,17 +613,27 @@ local function dock(s)
         end
     end
     if idle then
-        if s.modeTicket then table.insert(children, attachmentRow(s)) end
+        if s.failure and s.modeTicket and not s.attaching and not s.previewing and not s.draft:find("^%s*!") then
+            local actions = {ui.badge(s.failure.label, "warning")}
+            local labels = {diagnose="ui_diagnose", remedy="ui_remedy", investigate="ui_investigate", dismiss_failure="ui_dismiss_failure"}
+            for _, choice in ipairs({"diagnose", "remedy", "investigate", "dismiss_failure"}) do
+                table.insert(actions, ui.button(t(labels[choice]), {key=choice, size="sm", variant="quiet",
+                    actions={click="failure_" .. choice .. "=" .. s.failure.id}}))
+            end
+            table.insert(children, ui.node("row", {key="failure", gap="xs", wrap=true, responsive=false}, actions))
+        end
+        if s.modeTicket then table.insert(children, attachmentRow(s,inlineStatus)) end
         table.insert(children, ui.node("editor", {
             key = "draft", text = s.draft, cursor = s.cursor, maxLines = 5,
-            placeholder = #s.rows == 0 and t("ui_ask") or t("ui_follow_up"),
+            placeholder = s.monitor and s.attachment and s.attachment.kind ~= "off" and t("ui_watch_prompt")
+                or #s.rows == 0 and t("ui_ask") or t("ui_follow_up"),
             sendable = not s.checking and not s.switching,
         }))
     end
     if #bar == 0 then
         if s.checking and idle then
-            table.insert(bar, ui.node("spinner", {label = t(s.checking == "busy" and "ui_busy" or "ui_checking")}))
-        elseif idle and s.modeTicket then
+            table.insert(bar, ui.node("spinner", {label = t("ui_checking")}))
+        elseif idle and s.modeTicket and not s.sourceBusy then
             table.insert(bar, button(t(titles[s.preference]) .. (s.picking and " ▴" or " ▾"),
                 "mode_picker=" .. s.serial))
         elseif lost then
@@ -493,7 +657,7 @@ local function dock(s)
         table.insert(bar, ui.node("col", {grow = 1}))
         if (s.auto or s.restricted) and not lost then
             table.insert(bar, button(t("ui_revoke"), "revoke_session=" .. s.serial))
-        elseif idle and s.ticket and s.allowIdleSession then
+        elseif idle and s.ticket and s.allowIdleSession and not evidence then
             if s.allowRestricted then
                 table.insert(bar, ui.button(t("ui_limited"), {key = "enable_restricted", size = "sm",
                     variant = "quiet", title = t("ui_limited_hint"),
@@ -517,10 +681,23 @@ local function dock(s)
         -- Let long hostnames and paths wrap independently of the action buttons.
         local style = s.phase == "approval" and "strong warning" or "strong accent"
         local spans = {}
+        if s.journalAuto then table.insert(spans, ui.span(t("ui_history_saving") .. " · ", "muted")) end
         if s.production then table.insert(spans, ui.span(t("ui_production") .. " · ", "strong warning")) end
         if s.route then table.insert(spans, ui.span(t("ui_profile_route") .. " → " .. s.route .. " · ", "strong")) end
-        table.insert(spans, ui.span(modeTitle(s.mode), style))
-        if s.target ~= "" then
+        if idle and evidence then
+            table.insert(spans, ui.span(t("chat_only"), "strong accent"))
+        elseif s.readOnly then
+            if s.monitor then
+                table.insert(spans, ui.span(t("ui_watch_readonly"), "accent"))
+            else
+                table.insert(spans, ui.span(t(s.sourceBusy and "ui_busy" or "ui_readonly"), "strong warning"))
+            end
+        else
+            table.insert(spans, ui.span(modeTitle(s.mode), style))
+        end
+        if s.separateSource then
+            table.insert(spans, ui.span(" · " .. t("ui_split_target", {source=s.separateSource, target=s.target}), "strong warning"))
+        elseif s.target ~= "" then
             local host = s.inferred and t("ui_inferred_host", {host = s.target}) or s.target
             if s.probed then
                 local label = t("ui_probed_host", {host = s.probed})
@@ -528,10 +705,12 @@ local function dock(s)
             end
             table.insert(spans, ui.span(" · " .. host, s.inferred and "strong warning" or "strong"))
         end
-        local reasonText = reasonLabel(s.reason)
+        local reasonText = not s.readOnly and not evidence and reasonLabel(s.reason)
         if reasonText then table.insert(spans, ui.span(" · " .. reasonText, "muted")) end
-        if s.context then table.insert(spans, ui.span(" · " .. context.label(s.context, t), "muted")) end
-        table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
+        if s.context and not evidence then table.insert(spans, ui.span(" · " .. context.label(s.context, t), "muted")) end
+        if not inlineStatus then
+            table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
+        end
         if s.mode == "terminal" and (s.phase == "approval" or running) then
             local guidance = t(running and "ui_terminal_running_hint" or "ui_terminal_confirm")
             table.insert(children, ui.node("text", {key = "foreground", wrap = "char",
@@ -541,7 +720,10 @@ local function dock(s)
     end
     if idle and s.menu and s.modeTicket then
         table.insert(children, ui.node("row", {key = "chats", gap = "xs", wrap = true}, {
-            button(t("ui_new_chat"), "new_chat"), button(t("ui_end_chat"), "end_chat"),
+            button(t("ui_new_chat"), "new_chat"),
+            button(t("ui_history_title"), "history_open=" .. s.serial),
+            button(t("ui_history_export"), "history_export=" .. s.serial),
+            button(t("ui_end_chat"), "end_chat"),
         }))
     end
     if not idle and not lost and not s.stopping
@@ -556,8 +738,13 @@ local function dock(s)
     end
     table.insert(children, ui.node("row", {key = "bar", gap = "sm", align = "center", wrap = true,
         composerPart = "bar", responsive = false, hostChips = {}}, bar))
-    return ui.col({ui.node("col", {key = "composer", composerPart = "composer", gap = "xs",
-        foldUnfocused = false, ask = s.phase == "approval"}, children)})
+    local parts = {}
+    if idle and s.monitor and s.modeTicket and not s.sourceReview then
+        table.insert(parts,watchUI.panel(s))
+    end
+    table.insert(parts,ui.node("col", {key = "composer", composerPart = "composer", gap = "xs",
+        foldUnfocused = false, ask = s.phase == "approval"}, children))
+    return ui.node("col", {gap="sm"},parts)
 end
 
 tern.block.define("chat", {
@@ -570,6 +757,7 @@ tern.block.define("chat", {
         return s
     end,
     view = function(s)
+        if s.journal then return journalUI.view(s) end
         -- Focus from view so the editor exists before the raw focus frame.
         if s.revision and not s.revision.focused then
             s.cx:frame({{"focus", revisionId}})
@@ -597,7 +785,7 @@ tern.on("message", function(ev)
         local mode = (d.mode == "local" or d.mode == "ssh" or d.mode == "terminal") and d.mode or "chat"
         local target = d.target or ""
         local preference = titles[d.preference] and d.preference or "auto"
-        local allowSession = mode ~= "chat" and not d.production
+        local allowSession = mode ~= "chat" and not d.production and not d.readOnly
         local allowRestricted = allowSession and mode ~= "terminal" and d.allowRestricted == true
         local allowIdleSession = allowSession and (mode ~= "terminal" or d.allowIdleSession == true)
         local options = d.options or {}
@@ -622,10 +810,21 @@ tern.on("message", function(ev)
             s.draft, s.cursor, s.hasComposer, s.reset = "", 0, false, d.reset
         end
         if d.phase ~= "idle" or not d.modeTicket then s.menu = false end
-        s.checking = d.checking
+        watchUI.update(s, d)
+        journalUI.update(s, d.journal)
+        s.journalAuto = d.journalAuto
+        s.checking, s.readOnly, s.sourceBusy = d.checking, d.readOnly, d.sourceBusy
         if d.phase ~= "idle" or not d.modeTicket or d.attachRev ~= s.attachRev then
             s.attaching, s.previewing = false, false
-            if d.attachRev ~= s.attachRev then s.serial = s.serial + 1 end
+            if d.attachRev ~= s.attachRev then
+                s.serial = s.serial + 1
+                s.previewing = d.attachment and d.attachment.kind == "live" and d.attachment.text ~= nil
+            end
+        end
+        s.sourceReview = d.sourceReview
+        if d.sourceReview and d.sourceReview.draft and d.attachRev ~= s.attachRev then
+            s.draft = d.sourceReview.draft
+            s.cursor = units(s.draft)
         end
         s.attachment, s.canReadLast, s.attachRev = d.attachment, d.canReadLast, d.attachRev
         if ticket ~= s.ticket or d.phase ~= "approval" or mode ~= s.mode or target ~= s.target then
@@ -636,7 +835,7 @@ tern.on("message", function(ev)
         s.elapsed, s.canInterrupt, s.interrupting = d.elapsed, canInterrupt, d.interrupting
         s.interruptRequested = nil
         s.auto, s.restricted, s.allowRestricted = auto, restricted, allowRestricted
-        s.context = d.context
+        s.context, s.separateSource, s.failure = d.context, d.separateSource, d.failure
         s.rows, s.phase, s.mode, s.target = d.rows, d.phase, mode, target
         s.route, s.production, s.probed, s.inferred = d.route, d.production, d.probed, d.inferred
         s.ticket = ticket

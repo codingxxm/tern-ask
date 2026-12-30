@@ -1,0 +1,42 @@
+# No new terminal command or model turn is needed to inspect earlier output.
+size 1420 830 1
+locale en
+ready
+run "clear; echo history-before; echo ERROR OLD-X105; echo password=fixture-redacted; echo Caused by: Timeout; seq 1 160" done
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Terminal history"
+click "[data-id='dock.composer.attachments.srcscroll']"
+plugins expect "Local preview"
+click "[data-id='dock.composer.attachments.srcolder']"
+plugins expect "Later"
+click "[data-id='dock.composer.attachments.srcerrors']"
+plugins expect "ERROR OLD-X105"
+plugins expect "Caused by"
+plugins expect "Attach once"
+shot scrollback
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "Preview"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+key Escape
+plugins expect "Preview"
+type "verify scrollback"
+key Enter
+plugins expect "Verified approved scrollback 1"
+type "/scroll find OLD-X105"
+key Enter
+plugins expect "Attach once"
+key Escape
+plugins expect "Recent screen"
+type "/scroll 1-10"
+key Enter
+plugins expect "Attach once"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "Preview"
+type "!inspect"
+key Enter
+plugins expect "Attached none sample=False dir=False"

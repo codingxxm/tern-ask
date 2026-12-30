@@ -34,6 +34,9 @@ local tern = {
 }
 local env = setmetatable({}, {__index = _G})
 function env.require(name)
+    if name == "./watchui" then return assert(loadfile("watchui.luau", "t", env))() end
+    if name == "./sourceui" then return assert(loadfile("sourceui.luau", "t", env))() end
+    if name == "./journalui" then return assert(loadfile("journalui.luau", "t", env))() end
     if name == "./remote" then return assert(loadfile("remote.luau", "t", env))() end
     if name == "./context" then return dofile("context.luau") end
     if name == "./i18n" then return assert(loadfile("i18n.luau", "t", env))() end
@@ -76,6 +79,7 @@ local function view(phase, auto, ticket, progress)
     end
     assert(message({data = {op = "view", token = "fixture", phase = phase,
         zoomed = progress.zoomed, canFill = progress.canFill,
+        monitor = progress.monitor, attachment = progress.attachment, readOnly = progress.readOnly,
         mode = mode, target = target, auto = auto, ticket = ticket, rows = rows,
         reason = progress.reason, preference = progress.preference,
         options = progress.options, modeTicket = progress.modeTicket,
@@ -105,6 +109,32 @@ local function view(phase, auto, ticket, progress)
 end
 
 assert(not view("idle", false).enable_session)
+-- Folding and clear confirmation are local UI state. A stale confirmation
+-- must never clear the monitor. A triggered alert opens the panel again.
+do
+    local w = {stopped=true, elapsed="00:12", rows=26, added=1, repeated=24, errors=0,
+        info=26, warnings=0, attachCount=26, previewCount=26, expanded=true, text="INFO example"}
+    local opts = {modeTicket="watch", monitor=w, readOnly=true, attachment={kind="live"}}
+    local buttons, text, nodes = view("idle",false,nil,opts)
+    assert(nodes.card and nodes.code and text:find("附加 26 行",1,true))
+    assert(not buttons.watch_stop and not buttons.watch_clear)
+    buttons.watch_fold()
+    local folded, _, foldedNodes = view("idle",false,nil,opts)
+    assert(folded.watch_fold and not folded.watch_attach and not foldedNodes.code)
+    folded.watch_close()
+    local confirmation = view("idle",false,nil,opts)
+    assert(confirmation.watch_cancel and confirmation.watch_clear)
+    chat.key(s,{name="escape"})
+    confirmation.watch_clear()
+    expect()
+    opts.monitor = setmetatable({matched=true,stopped=false,rule="test",hit="error"}, {__index=w})
+    local triggered = view("idle",false,nil,opts)
+    assert(triggered.watch_attach and triggered.watch_stop)
+    triggered.watch_close()
+    view("idle",false,nil,opts).watch_clear()
+    assert(expect("watch","watch").value == "clear")
+    view("idle",false)
+end
 -- Exercise the rendered buttons, including a draft that outlives both changes.
 for _, lang in ipairs({"zh", "en"}) do
     locale = lang

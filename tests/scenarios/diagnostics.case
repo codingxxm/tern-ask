@@ -1,0 +1,10 @@
+size 1450 820 1
+locale en
+ready
+run "printf 'ERROR DB-304\\nWARN ssh connection timeout\\nERROR token expired\\npassword=fixture-raw\\n'" done
+key Meta+Enter
+plugins expect "Local background"
+type "check filters"
+key Enter
+plugins expect "Diagnostics preserved and credentials hidden"
+shot filters

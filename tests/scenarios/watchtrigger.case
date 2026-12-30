@@ -1,0 +1,49 @@
+# Arm from a Chinese request while a real foreground follower is active.
+size 1440 850 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-stream-sample-one > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+type "出现错误就通知我"
+key Enter
+plugins expect "仅通知一次"
+type "analyze this log"
+key Enter
+plugins expect "Received first sample"
+plugins expect "已触发"
+plugins expect "命中片段"
+plugins expect "ERROR stream-sample-two"
+plugins expect "已隐藏"
+shot match
+type "what changed"
+key Enter
+plugins expect "Received fresh filtered sample"
+click "[data-id='dock.watch.controls.close']"
+plugins expect "清空采样并关闭观察"
+click "[data-id='dock.watch.confirm.clear']"
+plugins expect "观察输出"
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished
+wait 700
+focus right
+plugins expect "本地后台执行"
+type "命令结束后通知我"
+key Enter
+plugins expect "等待匹配"
+focus left
+run "echo done" done
+focus right
+plugins expect "已触发"
+plugins expect "命令结束"
+shot done
+type "帮我盯一下这个服务，出现异常分析原因并通知我"
+key Enter
+plugins expect "匹配后向模型发送一次脱敏片段"
+type "/watch clear"
+key Enter
+plugins expect "观察输出"

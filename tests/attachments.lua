@@ -18,12 +18,12 @@ function cx.session:read(id, opts)
     return {lines=lines}
 end
 local function read(kind) return attachments.read(cx,s,kind) end
-local a = attachments.initial(cx, src)
+local a = attachments.forTurn(s, src)
 assert(a.kind == "screen" and a.text == "safe\n[已隐藏]\nnext")
 selected = {pane=12, kind="terminal", text="other tab"}
 assert(not read("selection"))
 selected = {pane=11, kind="terminal", text="sample\r\n\27[1mAuthorization: x\27[0m\nnext"}
-a = attachments.initial(cx,src)
+a = attachments.selection(cx,src.pane)
 assert(a.kind == "selection" and a.count == 3 and a.text == "sample\n[已隐藏]\nnext")
 selected.text = string.rep("line\n", 150) .. "tail"
 a = read("selection")
@@ -52,4 +52,20 @@ s.detected.background.kind="ssh"
 assert(not read("last"))
 lines={"visible"}
 assert(read("screen").text == "visible")
+local function snippet(...)
+    return attachments.screen({line="ssh demo", lines={...}}).text
+end
+assert(snippet("ERROR E74", "WARN ssh connection timeout")=="ERROR E74\nWARN ssh connection timeout")
+assert(snippet("secret prior", "dev@local:~$ ssh demo", "ERROR token expired", "INFO end")=="ERROR token expired\nINFO end")
+assert(snippet("token=raw token expired","Authorization: invalid token","token expired: raw")=="[已隐藏]\n[已隐藏]\n[已隐藏]")
+assert(snippet("local only", "laptop % tern ssh -p 2222 x", "ERROR invalid token")=="ERROR invalid token")
+local recent = {}
+for i=1,75 do recent[i]="sample-"..i end
+local live = attachments.screen({lines=recent,line=""})
+assert(live.count==60 and live.clipped and live.text:find("sample-16\n",1,true)==1)
+assert(live.text:sub(-9)=="sample-75")
+recent[75]="latest"
+local current=attachments.forTurn({attachment={kind="live",text="stale"}},{lines=recent,line=""})
+assert(current.text:sub(-6)=="latest" and not current.text:find("stale"))
+assert(not attachments.forTurn({screenOff=true},src))
 print("Selection scoping, preview redaction, clipping and local command boundaries passed")

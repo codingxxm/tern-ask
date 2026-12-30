@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 Select an error in a [Tern](https://stencil.so/tern) terminal and press **⌘Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. Ask opens beside your shell. You can review the proposed command, follow its output, run a check yourself and continue the conversation in the same pane.
 
-**Ask 6.0.0** uses Tern’s native chat UI, Carly’s model setting and your local [omp](https://github.com/can1357/oh-my-pi) sign-in. It works with local shells, SSH sessions, interactive bastions and containers. The remote host needs no agent. [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts) is optional.
+**Ask 7.0.1** uses Tern’s native chat UI, Carly’s model setting and your local [omp](https://github.com/can1357/oh-my-pi) sign-in. It works with local shells, SSH sessions, interactive bastions and containers. The remote host needs no agent. [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts) is optional.
 
 ![Ask in split view with a terminal on the left and a command result and follow-up on the right](docs/screenshots/local-command-results.png)
 
@@ -28,12 +28,44 @@ Change the shortcut in **Settings → Keyboard**. On macOS, Ask adds its action 
 
 ## Follow a problem across commands
 
-1. **Choose what to send.** Select text before opening or resuming an idle chat. With no selection, a new chat stages up to 16 visible lines (4 KiB). **Add context** lets you choose a selection, the recent screen or the last command. **Last command** needs an idle local shell with command records. It includes the exit status and any visible output whose boundaries Ask can identify.
-2. **Preview the attachment.** The preview shows the filtered text for this turn. **Remove** or a leading `!` on your question omits both the attachment and the explicit directory for this turn. Previous messages and tool results stay in the model’s history. Review the preview for secrets that filtering may miss.
-3. **Ask a question.** Try “Why did this fail? Check the current directory before suggesting a fix.” You can write a draft while Ask checks the SSH connection. Sending stays disabled until the check finishes.
-4. **Continue in the terminal.** After a manual command finishes in the same local shell, Ask refreshes its directory and keeps your chat and draft. Manual commands invalidate pending approvals and automatic grants. A change of execution target starts a fresh model session. Earlier messages remain visible locally.
+1. **Ask about the terminal beside the chat.** By default each question and follow-up includes a fresh snapshot of the source pane’s visible output, up to 60 lines and 8,000 bytes. Ask does not stream logs to the model between questions. While `tail -f` is running, try “What looks unusual here?” When more lines arrive, ask “What changed?”
+2. **Choose what to share.** **Preview** shows the filtered screen now. Ask refreshes it when you send. To pin text for one turn, choose **Screen snapshot**, a selection or the last command. Selecting text before opening or resuming an idle chat gives it priority for that turn. **Last command** needs an idle local shell with command records. It includes the exit status and any visible output whose boundaries Ask can identify.
+3. **Pause sharing.** Start a question with `!` to omit the attachment and directory for one turn. **Turn off** stops automatic sharing until you choose **Link terminal**. Previous messages and tool results stay in the model’s history. Check for sensitive information that filtering may miss.
+4. **Keep working in the shell.** You can ask questions while `tail -f`, `top` or `kubectl logs -f` runs. Foreground execution requires a recognizable idle prompt. If Ask cannot confirm one, it switches to read-only analysis and sends no keystrokes. After a manual command finishes in the same local shell, Ask refreshes its directory and keeps your chat and draft. Manual commands invalidate pending approvals and automatic grants. A change of execution target starts a fresh model session. Earlier messages remain visible locally.
 
 The shortcut reuses the chat for that source pane. A second terminal has its own conversation, even on the same host. **Full screen** and **Split view** keep the draft and history. Use **… → New chat** to start over or **End chat** to close it.
+
+## Watch logs and set alerts
+
+Start `tail -f app.log` in the left pane, open Ask and choose **Watch output** or type `/watch`. You can hide the chat while it watches. Ask samples output without typing into the terminal. After Ctrl+C in the same local shell, you can keep asking about the error. Stop watching to let Ask recheck whether commands are available.
+
+Use **Samples** and **Summary** to switch views. **Attach** shows the number of lines that fit. Collapsing the watch card keeps sampling and alerts active. Click **×** to clear the watch after confirmation, or press **Esc** to cancel. While watching, open the terminal source menu above the input to turn off sharing.
+
+| Goal | Type in Ask |
+| --- | --- |
+| Get one alert on error | `/watch alert error` |
+| Match text or five consecutive rows containing 503 | `/watch alert text connection refused` or `/watch alert streak 5 503` |
+| Wait for service readiness or local command completion | `/watch alert ready` or `/watch alert done` |
+| Group repeated lines, count levels and see error context and Java stacks | `/watch summary` |
+| Attach grouped issues, the last 40 rows or a range to your next question | `/watch issues`, `/watch attach` or `/watch 2-10` |
+| Disarm, stop sampling or clear the watch | `/watch alert off`, `/watch stop` or `/watch clear` |
+
+You can also type “notify me when I see connection refused”. One rule watches new output at a time. Matching stays local by default. **`/watch alert auto error` authorizes one automatic analysis** of a filtered excerpt in a separate model session with no command tools. If sharing is off or Ask detects a sampling gap, you only get a local alert. Click a background notification to return to the chat.
+
+Ask samples about once a second and keeps up to 600 rows and 96,000 bytes in memory. Fast output, screen clears and buffer limits can cause gaps. Counts cover retained samples. A detected change of login, such as a nested SSH session, stops the watch and clears the samples. Readiness matches common log messages, so verify service health separately.
+
+![A local log follower and filtered samples in Ask](docs/screenshots/watch-output.png)
+
+## Check context and save findings
+
+- **Review what was sent.** Expand the record below a question for the filtered text, time, source, command target and any redaction or truncation indicators. Overlapping screens show a new-line count. Older previews expire as memory fills. A manual `/ssh` binding pauses sharing from the original pane until you link it again. Ask handles `/cwd` and `/context` locally even in read-only mode.
+- **Look further back.** Try `/scroll errors`, `/scroll find timeout` or `/scroll 10-80`. Ask searches up to 2,000 rows and 64,000 characters of local scrollback. Confirm the preview to attach up to 200 rows and 12,000 bytes.
+- **Compare terminals.** Use `/panes` or mention an `@ID` or `@tab-name` in your question. Choose up to four panes. Ask reads only selected screens when you request a preview. Both scrollback and multi-pane snapshots require confirmation for a single read-only turn.
+- **Diagnose a failure.** Choose **Explain failure**, **Suggest a fix** or **Next checks**. All three analyze the failure without running commands. When the remote exit status is unknown, Ask relies on visible error text.
+- **Save and resume.** Open **… → Local history** to save once or turn on auto-save for this chat. Saving is off by default. Search by host, date and keywords. Continuing or branching replaces the current chat and draft, disables terminal sharing and clears grants. The next ordinary question includes the selected summaries.
+- **Export Markdown.** Export the current chat or a saved record. The report summarizes possible causes, verification steps, commands and outcomes. Check its conclusions. Clearing history leaves exported files in `reports/` under the plugin data directory.
+
+History keeps the latest 12 turns per chat and up to 24 chats. The default retention is 7 days, adjustable to 1 or 30 days. Summaries exclude the raw terminal buffer, attachments and turns beginning with `!`. Later answers can refer to earlier content. Check for sensitive details before saving or sharing.
 
 ## Review commands and permissions
 

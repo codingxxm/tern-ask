@@ -1,0 +1,70 @@
+# No real host, model or history. Capture only opted-in summaries.
+size 1450 890 1
+locale zh-CN
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+type "cache-fault-37"
+key Enter
+plugins expect "Answer 1 in local"
+type "draft-kept"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "本地历史"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "还没有历史"
+click "[data-id='dock.history.actions.save']"
+plugins expect "摘要已保存到本机"
+plugins expect "cache-fault-37"
+click "[data-id='dock.history.settings.days']"
+plugins expect "保留 30 天"
+click "[data-id='dock.history.settings.auto']"
+plugins expect "停止自动保存"
+key Escape
+plugins expect "draft-kept"
+key Enter
+plugins expect "Answer 2 in local"
+type "execute"
+key Enter
+plugins expect "允许一次"
+key Control+Enter
+plugins expect "Result 3 ok"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "本地历史"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "3 轮"
+type "absent-on-purpose"
+key Enter
+plugins expect "没有匹配结果"
+key Control+u
+type "macOS cache-fault-37"
+key Enter
+plugins expect "3 轮"
+shot journal
+click "[data-id='main.record1.show_1']"
+plugins expect "继续对话"
+plugins expect "printf test-ok"
+click "[data-id='dock.history.detail.export']"
+plugins expect "Markdown 已导出到本机"
+plugins expect ".md"
+shot exported
+click "[data-id='main.turn1.branch_1']"
+plugins expect "从第 1 轮开启新对话"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "历史分支"
+plugins expect "已关闭终端关联"
+plugins expect "仅对话"
+type "history branch check"
+key Enter
+plugins expect "Restored a single read-only summary"
+shot branch
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "本地历史"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "3 轮"
+click "[data-id='main.record1.show_1']"
+plugins expect "继续对话"
+click "[data-id='dock.history.detail.delete']"
+plugins expect "确定删除这份摘要"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "已删除这份摘要"
+plugins expect "还没有历史"

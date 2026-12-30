@@ -1,0 +1,58 @@
+# Reproduce a stopped watch while the source is still following 26 log lines.
+size 1500 850 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "for i in {1..13}; do printf '17:%02d:03 INFO Resolving eureka endpoints via configuration\\n17:%02d:26 INFO Running the evict task with compensationTime 0ms\\n' $i $i; done > stream.log && clear" done
+run "tail -n 26 -f stream.log"
+wait 400
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch"
+key Enter
+plugins expect "观察中"
+type "/watch show"
+key Enter
+plugins expect "17:13:26 INFO"
+type "/watch stop"
+key Enter
+plugins expect "已停止"
+plugins expect "附加 26 行"
+shot stopped
+click "[data-id='dock.watch.controls.fold']"
+plugins expect "展开"
+shot folded
+click "[data-id='dock.watch.controls.fold']"
+plugins expect "日志聚合"
+click "[data-id='dock.watch.controls.close']"
+plugins expect "清空采样并关闭观察"
+key Escape
+plugins expect "附加 26 行"
+type "/watch summary"
+key Enter
+plugins expect "INFO 26"
+plugins expect "重复 24 行"
+plugins expect "×13"
+shot grouped
+type "为什么会一直重复这两行？"
+plugins expect "为什么会一直重复这两行？"
+click 130 300
+key Meta+Enter
+plugins expect "为什么会一直重复这两行？"
+plugins expect "已停止"
+click "[data-id='dock.watch.controls.fold']"
+plugins expect "展开"
+plugins expect "为什么会一直重复这两行？"
+click "[data-id='dock.watch.controls.fold']"
+plugins expect "附加聚合结果"
+plugins expect "为什么会一直重复这两行？"
+shot draft
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "关闭关联"
+click "[data-id='dock.composer.attachments.off']"
+plugins expect "已关闭终端关联"
+plugins expect "为什么会一直重复这两行？"
+click 130 300
+expect-gone "ternask_"
+key Control+c
+finished

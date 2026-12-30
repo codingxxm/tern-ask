@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-ask"
 name = "Ask"
-version = "6.0.0"
+version = "7.0.1"
 icon = "sparkle"
 description = "Ask about any terminal in Tern. Use Carly’s model, auto-detect local, SSH or bastion shells, review commands and follow results in chat."
 locales = "locales"

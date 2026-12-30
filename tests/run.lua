@@ -1,6 +1,9 @@
 dofile("tests/catalog.lua")
+package.loaded["./watchgroups"] = dofile("watchgroups.luau")
+package.loaded["./watchrules"] = dofile("watchrules.luau")
 -- Run with Lua 5.4 from the package root. No network or real Tern session.
 local remote = dofile("remote.luau")
+package.loaded["./monitor"] = dofile("monitor.luau")
 package.loaded["./remote"] = remote
 package.loaded["./attachments"] = dofile("attachments.luau")
 local count = 0
@@ -184,6 +187,10 @@ end
 local env = setmetatable({require=function(m)
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./detect"]=detect,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob,["./terminaljob"]=terminaljob})[m])
 end},{__index=_G})
+package.loaded["./panes"] = assert(loadfile("panes.luau", "t", env))()
+package.loaded["./sources"] = assert(loadfile("sources.luau", "t", env))()
+package.loaded["./journal"] = assert(loadfile("journal.luau","t",env))()
+package.loaded["./terminalstate"] = assert(loadfile("terminalstate.luau", "t", env))()
 package.loaded["./sshhosts"] = assert(loadfile("sshhosts.luau", "t", env))()
 assert(loadfile("window.luau","t",env))()
 hooks.window_start(cx)
@@ -593,6 +600,35 @@ event("ask","!pwd");eq(request.mode,"ssh");eq(request.screen,nil)
 events.tool("manual","pwd",cx);eq(view.phase,"approval")
 event("deny",nil,view.ticket);event("close")
 pane={kind="terminal",program="/bin/zsh",at_prompt=true,busy=false,cwd="/tmp/work space"}
+-- A viewer that was running before the chat opened may finish. Verify
+-- actual model continuity, including after its log has scrolled away.
+do
+    local idle=pane
+    for _,command in ipairs({"tail -f sample", "unknown-wrapper"}) do
+        pane={kind="terminal",program="zsh",busy=true,at_prompt=false,cwd=idle.cwd,running={line=command,ms=20}}
+        buffer={"ERROR KEEP-547"}
+        calls.ask.run(cx)
+        local priorRequest = request
+        for _,control in ipairs({"/cwd /private/test", "!/context", "/context auto", "/ssh elsewhere"}) do
+            event("ask",control)
+            eq(request,priorRequest);eq(view.phase,"idle")
+        end
+        event("ask","analyze")
+        eq(request.mode,"chat");eq(request.terminalBusy,true)
+        local prior=client
+        events.done(cx)
+        pane,buffer=idle,{"shell %"}
+        hooks.command_finished({pane=42,line=command,status=130},cx)
+        timers[60].f(cx)
+        event("ask","which error code?")
+        eq(request.mode,"local")
+        eq(client==prior,command=="tail -f sample")
+        events.done(cx)
+        event("close")
+    end
+    buffer=nil
+end
+
 -- Preview, remove, refresh and send use one snapshot per question. A stale
 -- reply must never disclose newly selected terminal content.
 do
@@ -607,7 +643,7 @@ do
     event("ask","question")
     eq(request.screen,"sample\n[已隐藏]");eq(request.screenSource,"selection")
     events.done(cx)
-    eq(view.attachment,nil)
+    eq(view.attachment.kind,"live")
     event("attachment",nil,view.modeTicket,"selection")
     eq(view.attachment.text,"changed later")
     event("attachment",nil,view.modeTicket,"none")
@@ -628,10 +664,41 @@ do
     local staleRev=view.attachRev
     event("attachment",nil,view.modeTicket,"selection")
     receive({op="ask",text="stale",attachRev=staleRev},nil,cx)
-    eq(request.screen,nil);eq(request.context.dir,nil)
+    eq(request.mode,"chat");eq(request.screen,nil);eq(request.context,nil)
     events.done(cx)
     event("close")
     cx.session.selection=nil
+    buffer={"before preview"}
+    calls.ask.run(cx)
+    eq(view.attachment.kind,"live")
+    event("attachment",nil,view.modeTicket,"preview")
+    eq(view.attachment.text,"before preview")
+    buffer={"newer than preview","token=example"}
+    event("ask","latest")
+    eq(request.screen,"newer than preview\n[已隐藏]");eq(request.screenSource,"screen")
+    local rec = view.rows[#view.rows].receipt
+    eq(rec.text,request.screen);eq(rec.hidden,1);eq(rec.count,2)
+    eq(rec.dir,request.context.dir);eq(rec.target,view.target)
+    events.done(cx)
+    buffer={"next output"}
+    event("ask","follow up")
+    eq(request.screen,"next output")
+    events.done(cx)
+    event("attachment",nil,view.modeTicket,"off")
+    for _=1,2 do
+        eq(view.attachment.kind,"off")
+        event("ask","private chat")
+        eq(request.screen,nil);eq(request.context.dir,nil)
+        events.done(cx)
+    end
+    event("attachment",nil,view.modeTicket,"live")
+    event("ask","!private again")
+    eq(request.screen,nil);eq(request.context.dir,nil)
+    events.done(cx)
+    event("ask","share")
+    eq(request.screen,"next output")
+    events.done(cx)
+    event("close")
     buffer=nil
 end
 prompt="(venv) user@host:/remote$ unfinished command"
@@ -804,6 +871,33 @@ eq(view.phase,"running")
 eq(table.concat(proc.argv,"\0"):find("-F\0"..profilePath.."\0",1,true)~=nil,true)
 event("close")
 
+-- Even with the separate SSH channel available, a running log follower in
+-- Auto mode should be answered from the screen. No tool or grants survive.
+do
+    local count = #jobs
+    buffer={prompt .. " tail -f service.log", "WARN retrying now"}
+    calls.ask.run(cx)
+    eq(view.mode,"ssh");eq(view.readOnly,true);eq(view.allowRestricted,false)
+    event("ask","analyze the log")
+    eq(request.mode,"chat");eq(request.terminalBusy,true)
+    eq(request.screen:find("WARN retrying now",1,true)~=nil,true)
+    events.tool("blocked","ls logs",cx)
+    eq(client.out[3],true);eq(#jobs,count);eq(#sent,0)
+    events.done(cx)
+    buffer={prompt}
+    event("ask","check")
+    eq(request.mode,"ssh");eq(view.readOnly,false)
+    events.done(cx)
+    event("attachment",nil,view.modeTicket,"screen")
+    buffer={"unseen content",prompt}
+    event("ask","/ssh elsewhere")
+    eq(view.attachment.kind,"none")
+    event("ask","after target change")
+    eq(request.screen,nil);eq(request.context.dir,nil)
+    event("close")
+    buffer=nil
+end
+
 -- Only a verified SSH background destination receives automatic diagnostics.
 prompt="user@fixture$"
 calls.ask.run(cx)
@@ -911,6 +1005,50 @@ do
     eq(request.screen:find("SECRET_BASTION_HISTORY_TOKEN",1,true),nil)
     eq(request.screen:find("ready on target",1,true)~=nil,true)
 
+    -- While the outer SSH PID and line never change, an inner tail can
+    -- start between the question and the model's proposed tool.
+    buffer={prompt.." tail -f service.log","ERROR fresh-1"}
+    events.tool("busy-tool","ls logs",cx)
+    eq(view.phase,"working");eq(client.out[3],true);eq(#sent,0);eq(view.readOnly,true)
+    events.done(cx)
+    local session=client
+    for _, command in ipairs({"tail -f service.log", "top", "kubectl logs -f deploy/api"}) do
+        buffer={prompt.." "..command,"INFO fresh-2","password=redacted","WARN retry"}
+        event("ask","analyze the output")
+        eq(request.mode,"chat");eq(request.terminalBusy,true)
+        eq(request.screen:find("INFO fresh-2",1,true)~=nil,true)
+        eq(request.screen:find("redacted",1,true),nil)
+        eq(client,session)
+        events.tool("forbidden","whoami",cx)
+        eq(view.phase,"working");eq(#sent,0);eq(client.out[3],true)
+        events.done(cx)
+    end
+    -- A previously approved command never crosses a foreground change.
+    buffer={prompt}
+    event("ask","first review")
+    events.tool("first-review","date",cx)
+    eq(view.phase,"approval")
+    buffer={"[ops@node logs]$ tail -f service.log","INFO in progress"}
+    event("approve_session",nil,view.ticket)
+    eq(#sent,0);eq(view.auto,false);eq(view.readOnly,true);eq(client.out[3],true)
+    events.done(cx)
+    -- The SSH process check is asynchronous. Re-read the prompt afterwards.
+    buffer={prompt}
+    event("ask","second review")
+    events.tool("late","date",cx)
+    local run=mock.process.run
+    local finishVerify
+    mock.process.run=function(_,_,cb) finishVerify=cb end
+    event("approve",nil,view.ticket)
+    eq(view.phase,"running");eq(#sent,0)
+    buffer={prompt.." top","PID CPU COMMAND"}
+    finishVerify({status=0,stdout="bastion-proc"},cx)
+    eq(view.phase,"working");eq(#sent,0);eq(client.out[3],true)
+    mock.process.run=run
+    events.done(cx)
+    buffer={prompt}
+    event("ask","back at the prompt")
+    eq(client,session);eq(request.mode,"terminal");eq(view.readOnly,false)
     -- First command MUST require explicit approval.
     events.tool("jm1","uname -s",cx)
     eq(view.phase,"approval");eq(#sent,0)
@@ -1130,6 +1268,172 @@ pane={kind="agent",program="/bin/zsh",at_prompt=true,busy=false,cwd="/fixture"}
 calls.ask.run(cx)
 eq(view.mode,"chat");eq(view.ticket,nil);event("close")
 eq(#sent,0)
+-- A read-only reference can neither inherit nor restore old approval tickets.
+do
+    local savedPane, savedRead = cx.session.pane, cx.session.read
+    local savedList, savedTabs = cx.session.panes, cx.session.tabs
+    local original, originalBuffer = pane, buffer
+    pane = {pane=42, tab=8, kind="terminal", program="zsh", at_prompt=true, busy=false, cwd="/fixture"}
+    buffer = {"LOCAL-OUTPUT", "local %"}
+    local peer = {pane=44, tab=9, kind="terminal", program="zsh", cwd="/fixture",
+        running={line="ssh bastion",ms=5000}, busy=true}
+    local peerRows = {"alice@previous:/tmp$ date", "OLD-SERVICE-ONLY",
+        "bob@new:/tmp$ date", "NEW-SERVICE-ONLY", "password=DO-NOT-SHARE", "bob@new:/tmp$"}
+    function cx.session:panes() return {pane,peer} end
+    function cx.session:tabs() return {{id=8,name="apps"},{id=9,name="logs"}} end
+    function cx.session:pane(id)
+        if id==44 then return peer end
+        return savedPane(self,id)
+    end
+    function cx.session:read(id,opts)
+        if id==44 then
+            eq(opts.scrollback,false)
+            return {lines=peerRows}
+        end
+        return savedRead(self,id,opts)
+    end
+    local function attach(value)
+        receive({op="attachment",value=value,ticket=view.modeTicket,rev=view.attachRev}, nil, cx)
+    end
+    local function ask(text,rev)
+        receive({op="ask",text=text,attachRev=rev or view.attachRev},nil,cx)
+    end
+    local function blocked()
+        eq(request.mode,"chat")
+        eq(request.context and request.context.dir,nil)
+        local writes, launches = #sent,#jobs
+        events.tool("unexpected","pwd",cx)
+        eq(client.out[3],true);eq(view.phase,"working")
+        eq(localLaunch,nil);eq(#sent,writes);eq(#jobs,launches)
+        events.done(cx)
+    end
+    calls.ask.run(cx)
+    eq(view.mode,"local")
+    local oldTicket = assert(view.ticket)
+    ask("/scroll")
+    attach("srcconfirm")
+    eq(view.attachment.kind,"scroll")
+    event("enable_session",nil,oldTicket)
+    eq(view.auto,false)
+    ask("!analyze without the excerpt")
+    eq(request.screen,nil)
+    blocked()
+    event("close")
+
+    -- The selected peer has moved between hosts in the same terminal grid.
+    -- Check the exact preview as well as what crossed the model boundary.
+    calls.ask.run(cx)
+    event("enable_restricted",nil,view.ticket)
+    eq(view.restricted,true)
+    ask("/panes @44")
+    attach("srcread")
+    local preview = view.sourceReview.preview.text
+    eq(preview:find("NEW-SERVICE-ONLY",1,true)~=nil,true)
+    eq(preview:find("OLD-SERVICE-ONLY",1,true),nil)
+    eq(preview:find("DO-NOT-SHARE",1,true),nil)
+    attach("srcconfirm")
+    eq(view.restricted,false)
+    ask("compare the selected output")
+    eq(request.screen,preview);eq(request.screenSource,"panes")
+    blocked()
+    event("close")
+
+    -- A submit queued before the selected pane disappeared must not turn
+    -- the question into a normal local command request with auto-approval.
+    calls.ask.run(cx)
+    event("enable_session",nil,view.ticket)
+    eq(view.auto,true)
+    ask("/panes @44")
+    attach("srcread")
+    attach("srcconfirm")
+    eq(view.attachment.kind,"panes");eq(view.auto,false)
+    local oldRev, previous = view.attachRev, request
+    peer.exited = 0
+    hooks.pane_closed({pane=44},cx)
+    ask("analyze the problem",oldRev)
+    if view.phase=="working" then
+        eq(request.screen,nil)
+        blocked()
+    else
+        eq(view.phase,"idle");eq(request,previous)
+    end
+    eq(localLaunch,nil)
+    event("close")
+    cx.session.pane,cx.session.read = savedPane,savedRead
+    cx.session.panes,cx.session.tabs = savedList,savedTabs
+    pane,buffer = original,originalBuffer
+end
+
+-- Journal navigation must preserve approved sources, while a branch drops old routing and grants.
+do
+    local oldKV, oldPane, oldBuffer, oldPrompt = mock.kv, pane, buffer, prompt
+    local db
+    mock.kv = {get=function() return db end, set=function(_,v) db=v end}
+    local function journal(action,index)
+        receive({op="journal",ticket=view.modeTicket,revision=view.journal and view.journal.revision,
+            action=action,index=index},nil,cx)
+    end
+    local function branch()
+        journal("open"); journal("show",1); journal("branch",1)
+        eq(view.mode,"chat"); eq(view.auto,false); eq(view.attachment.kind,"off")
+    end
+    local function idle()
+        pane={kind="terminal",program="zsh",at_prompt=true,busy=false,cwd="/fixture"}
+        prompt="fixture %"
+        buffer={"SOURCE-A",prompt}
+    end
+    idle()
+    calls.ask.run(cx)
+    event("ask","saved")
+    events.text("summary",cx)
+    events.done(cx)
+    journal("open"); journal("save"); journal("back")
+
+    event("ask","/scroll")
+    receive({op="attachment",value="srcconfirm",ticket=view.modeTicket,rev=view.attachRev},nil,cx)
+    eq(view.attachment.kind,"scroll")
+    journal("open"); journal("back")
+    receive({op="ask",text="send approved",attachRev=view.attachRev},nil,cx)
+    eq(view.phase,"working"); eq(request.question,"send approved")
+    eq(request.mode,"chat"); eq(request.screenSource,"scroll")
+    assert(request.screen:find("SOURCE-A",1,true))
+    events.done(cx)
+    event("close")
+
+    calls.ask.run(cx)
+    event("ask","/ssh fixture")
+    eq(view.mode,"ssh"); eq(view.target,"fixture")
+    event("enable_session",nil,view.ticket); eq(view.auto,true)
+    branch()
+    event("ask","check")
+    eq(request.mode,"chat"); eq(request.screen,nil); assert(request.previousChat)
+    events.done(cx)
+    event("mode",nil,view.modeTicket,"auto")
+    eq(view.mode,"local"); eq(view.auto,false)
+    event("close")
+
+    -- The temporary local viewer must not re-enable tools in a chat-only branch.
+    pane={kind="terminal",program="zsh",at_prompt=false,busy=true,cwd="/fixture",
+        running={line="tail -f stream.log",ms=4000}}
+    buffer={"ERROR"}
+    calls.ask.run(cx)
+    branch()
+    event("ask","check")
+    events.done(cx)
+    local was, disabled = client
+    client.prompt=function(_,_,disable) disabled=disable; return true end
+    idle()
+    hooks.command_finished({pane=42,line="tail -f stream.log",status=130},cx)
+    timers[60].f(cx)
+    event("ask","still chat")
+    eq(view.mode,"chat"); eq(request.mode,"chat")
+    eq(startedMode=="chat" or (client==was and disabled==true),true)
+    events.done(cx)
+    event("close")
+    mock.kv, pane, buffer, prompt = oldKV, oldPane, oldBuffer, oldPrompt
+end
+
+
 focus=nil
 eq(calls.ask.available(cx),false)
 for _,platform in ipairs({"windows","linux"}) do

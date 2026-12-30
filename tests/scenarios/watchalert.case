@@ -1,0 +1,43 @@
+# Park Ask, emit a real local log, then jump back using the simulated notification.
+size 1470 860 1
+locale en
+ready
+run @stream-directory@ done
+run "printf '%s\\n' password=redaction-fixture 'ERROR alert-sample' > stream.log && clear" done
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.attachments.start']"
+plugins expect "Watching"
+click "[data-id='dock.watch.observe.rules']"
+plugins expect "On error"
+click "[data-id='dock.watch.ruleActions.error']"
+plugins expect "Notify once"
+click "[data-id='dock.watch.alert.auto']"
+plugins expect "Send filtered match to AI once"
+shot armed
+click "[data-id='dock.watch.controls.fold']"
+wait 100
+plugins expect "Send filtered match to AI once"
+window-focus off
+key Escape
+wait 300
+ready
+run "cat stream.log" done
+wait 2000
+notification-click plugin:tern-ask:ask-watch-test
+window-focus on
+plugins expect "Matched"
+plugins expect "ERROR alert-sample"
+plugins expect "Verified isolated read-only alert"
+shot alert
+click "[data-id='dock.watch.alert.off']"
+plugins expect "Watching"
+type "/watch alert streak 5 503"
+key Enter
+plugins expect "5 consecutive rows with 503"
+type "/watch alert off"
+key Enter
+plugins expect "Watching"
+type "/watch clear"
+key Enter
+plugins expect "Watch output"

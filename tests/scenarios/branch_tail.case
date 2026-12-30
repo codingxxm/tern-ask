@@ -1,0 +1,55 @@
+# Restoring while following a log stays chat-only even after Ctrl+C.
+size 1440 850 1
+locale en
+ready
+run @stream-directory@ done
+key Meta+Enter
+plugins expect "Local background"
+type "cache-fault-37"
+key Enter
+plugins expect "Answer 1 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+key Escape
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "End chat"
+click "[data-id='dock.composer.chats.end_chat']"
+wait 300
+ready
+run "echo sample-output > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "Read-only"
+type "/watch alert error"
+key Enter
+plugins expect "Notify once"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "cache-fault-37"
+click "[data-id='main.record1.show_1']"
+plugins expect "Continue in new chat"
+click "[data-id='dock.history.detail.continue']"
+plugins expect "Start a new chat"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "History branch"
+plugins expect "Terminal sharing off"
+type "history branch check"
+key Enter
+plugins expect "Restored a single read-only summary"
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished
+wait 600
+focus right
+plugins expect "Chat only"
+type "verify branch after tail"
+key Enter
+plugins expect "Previous chat retained without tools"
+shot read-only-branch

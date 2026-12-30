@@ -1,0 +1,39 @@
+# A real foreground log follower must stay readable without accepting tool input.
+size 1420 810 1
+locale en
+ready
+run @stream-directory@ done
+key Meta+Enter
+plugins expect "Local background"
+type "before log"
+key Enter
+plugins expect "Stream ready"
+focus left
+run "tail -f stream.log"
+wait 450
+key Meta+Enter
+plugins expect "Read-only"
+type "analyze this log"
+key Enter
+plugins expect "Received first sample"
+type "what changed"
+key Enter
+plugins expect "Received fresh filtered sample"
+# A misbehaving peer calls a tool even though the tool list is empty.
+type "attempt while busy"
+key Enter
+plugins expect "Rejected unavailable tool"
+shot following
+click 120 420
+expect-gone "ternask_"
+expect-gone "blocked-write"
+key Control+c
+finished
+wait 450
+focus right
+plugins expect "Local background"
+plugins expect "Received first sample"
+type "after log"
+key Enter
+plugins expect "Local tools restored"
+shot resumed

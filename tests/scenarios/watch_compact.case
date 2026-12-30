@@ -1,0 +1,41 @@
+# Exercise a narrow split while an alert and draft are active.
+size 960 590 1
+locale en
+ready
+run @stream-directory@ done
+run "printf '%s\\n' '12:08:13 INFO Waiting for a connection' '12:08:14 WARN Retrying connection' '12:08:15 WARN Retrying connection' > stream.log && clear" done
+run "tail -f stream.log"
+wait 400
+key Meta+Enter
+plugins expect "Read-only"
+type "/watch alert error"
+key Enter
+plugins expect "Notify once"
+shot compact
+click "[data-id='dock.watch.observe.rules']"
+plugins expect "Service ready"
+key Escape
+plugins expect "Notify once"
+type "What could explain these retries?"
+plugins expect "What could explain these retries?"
+wait 1500
+plugins expect "What could explain these retries?"
+shot with-draft
+click "[data-id='dock.watch.controls.fold']"
+wait 1000
+plugins expect "Notify once"
+plugins expect "What could explain these retries?"
+shot folded
+click "[data-id='dock.watch.controls.fold']"
+plugins expect "Samples"
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "Split view"
+plugins expect "What could explain these retries?"
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "Full screen"
+plugins expect "What could explain these retries?"
+shot back-in-split
+click 130 300
+expect-gone "ternask_"
+key Control+c
+finished

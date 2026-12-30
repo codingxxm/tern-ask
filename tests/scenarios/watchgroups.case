@@ -1,0 +1,35 @@
+size 1440 860 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "printf '%s\\n' '11:30:01 INFO ok' '11:30:02 INFO ok' '11:30:03 WARN retry' '11:30:04 ERROR after restart' '  at a.B.run(B.java:2)' 'Caused by: java.io.IOException: sample-output' '  at x.Y.check(Y.java:3)' '11:30:05 INFO retrying' > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+click "[data-id='dock.composer.attachments.start']"
+plugins expect "观察中"
+plugins expect "ERROR 1"
+plugins expect "INFO 3"
+plugins expect "重复 1 行"
+click "[data-id='dock.watch.observe.summary']"
+plugins expect "11:30:01 → 11:30:02"
+plugins expect "Caused by: java.io.IOException"
+plugins expect "at x.Y.check"
+shot groups
+click "[data-id='dock.watch.observe.show']"
+plugins expect "11:30:02 INFO ok"
+click "[data-id='dock.watch.observe.summary']"
+plugins expect "附加聚合结果"
+click "[data-id='dock.watch.observe.issues']"
+plugins expect "观察选段"
+type "inspect"
+key Enter
+plugins expect "Attached watch sample=True dir=False"
+click "[data-id='dock.watch.controls.close']"
+plugins expect "清空采样并关闭观察"
+click "[data-id='dock.watch.confirm.clear']"
+plugins expect "观察输出"
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished

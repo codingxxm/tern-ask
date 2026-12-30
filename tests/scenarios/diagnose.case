@@ -1,0 +1,13 @@
+size 1440 820 1
+locale en
+ready
+run "echo ERROR issue-707 && false" done
+key Meta+Enter
+plugins expect "Last command failed"
+plugins expect "Suggest a fix"
+type "draft retained"
+shot failure
+click "[data-id='dock.composer.failure.diagnose']"
+plugins expect "Explained exit 1 without execution"
+plugins expect "draft retained"
+shot explained

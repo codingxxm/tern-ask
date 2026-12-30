@@ -1,0 +1,56 @@
+# Direct export does not enable persistence. A new chat can explicitly
+# continue the last saved turn without inheriting an earlier grant.
+size 1340 800 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "cache-fault-37"
+key Enter
+plugins expect "Answer 1 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Export Markdown"
+click "[data-id='dock.composer.chats.history_export']"
+plugins expect "Markdown saved locally"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+key Escape
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "New chat"
+click "[data-id='dock.composer.chats.new_chat']"
+wait 300
+click "[data-id='dock.composer.bar.enable_session']"
+plugins expect "Auto-run enabled"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "cache-fault-37"
+click "[data-id='main.record1.show_1']"
+plugins expect "Continue in new chat"
+click "[data-id='dock.history.detail.continue']"
+plugins expect "Start a new chat"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "History branch"
+plugins expect "Terminal sharing off"
+type "history simulated failure"
+key Enter
+plugins expect "The model request failed"
+type "history branch check"
+key Enter
+plugins expect "Restored a single read-only summary"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "Clear history"
+click "[data-id='dock.history.settings.clear']"
+plugins expect "Delete all saved chats"
+key Escape
+plugins expect "cache-fault-37"
+click "[data-id='dock.history.settings.clear']"
+plugins expect "Delete all saved chats"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "Cleared local history"
+plugins expect "No saved chats"
+shot history-cleared

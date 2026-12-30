@@ -1,0 +1,37 @@
+# A stable outer login with an unavailable background channel and real log I/O.
+size 1420 810 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "export PATH=$PWD:$PATH; echo INFO stream-sample-one > stream.log && clear" done
+run "ssh.exe stream.invalid"
+expect "stream-sample-one"
+key Meta+Enter
+plugins expect "终端忙或未确认空闲"
+plugins expect "只读分析"
+type "analyze this log"
+key Enter
+plugins expect "Received first sample"
+type "what changed"
+key Enter
+plugins expect "Received fresh filtered sample"
+type "attempt while busy"
+key Enter
+plugins expect "Rejected unavailable tool"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "发送时会刷新"
+plugins expect "ERROR stream-sample-two"
+shot remote-stream
+type "/watch alert auto error"
+key Enter
+plugins expect "匹配后向模型发送一次脱敏片段"
+type "change login inside SSH"
+key Enter
+plugins expect "Simulated nested login"
+plugins expect "检测到登录环境变化"
+shot login-change
+click 120 420
+expect-gone "ternask_"
+expect-gone "blocked-write"
+key Control+c
+finished

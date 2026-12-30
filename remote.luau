@@ -16,13 +16,27 @@ function M.terminal(p)
 end
 
 local function sensitive(s)
-    local lower = s:lower()
+    -- Exclude only known diagnostic phrases. Other tokens on the same
+    -- line, including credentials next to a status, must still be masked.
+    local lower = s:lower():gsub("%f[%a]token +expired[.! ]*$", "")
+        :gsub("%f[%a]invalid +token[.! ]*$", ""):gsub("%f[%a]expired +token[.! ]*$", "")
     return lower:find("password") or lower:find("passphrase") or lower:find("passwd")
         or lower:find("authorization") or lower:find("bearer%s") or lower:find("cookie")
         or lower:find("secret") or lower:find("token") or lower:find("api[_%-]?key")
         or lower:find("private key") or lower:find("://[^%s/]+:[^%s/]+@")
         or lower:find("%f[%w]sk%-[%w_-]+") or lower:find("gh[pousr]_[%w_]+")
         or s:find("密码") or s:find("密钥") or s:find("令牌")
+end
+
+-- Restrict boundaries to launch lines, preserving ordinary SSH diagnostics.
+function M.boundary(raw, command)
+    local line = M.trim((raw:gsub("\27%[[0-?]*[ -/]*[@-~]", "")))
+    if line:find("ternask_%x+") then return true end
+    local cmd = line:match("^.-[$#%%>] +(.+)$") or line:match("^.-❯ +(.+)$") or line
+    if command and command ~= "" and (line == command or cmd == command) then return true end
+    cmd = cmd:gsub("^command +", ""):gsub("^exec +", ""):gsub("^tern +", "")
+    return cmd:find("^ssh +") ~= nil or cmd:find("^ssh%.exe +") ~= nil
+        or cmd:find("^/usr/bin/ssh +") ~= nil or cmd:find("^env .-SSH_ASKPASS=") ~= nil
 end
 
 -- Only the end of the visible grid is eligible. Skip the local ssh command and
@@ -32,8 +46,7 @@ function M.context(lines, command, maxLines, maxBytes)
     local clipped = first > 1
     for i = #lines, first, -1 do
         local line = lines[i]
-        if (command ~= "" and line:find(command, 1, true))
-            or line:find("%f[%a]ssh%s+") or line:find("ternask_%x+") then
+        if M.boundary(line, command) then
             first = i + 1
             break
         end

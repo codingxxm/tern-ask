@@ -1,5 +1,5 @@
--- Only the window reads the source pane. The host previews the same filtered
--- snapshot the window will send later, never a second read of a moving screen.
+-- Live context refreshes at send time. Explicit selections, last commands
+-- and screen snapshots stay pinned to the filtered text the user picked.
 local remote = require("./remote")
 local M = {}
 
@@ -23,8 +23,21 @@ function M.selection(cx, id)
     return snapshot("selection", text, clipped or sel.chars_clipped)
 end
 
-function M.initial(cx, source)
-    return M.selection(cx, source.pane) or snapshot("screen", remote.context(source.lines, source.line))
+function M.screen(source)
+    if not source.lines then return nil end
+    local text, clipped = remote.context(source.lines, source.line, 60, 8000)
+    return snapshot("screen", text, clipped or (source.more or 0) > 0)
+end
+
+function M.view(s)
+    if s.attachment then return s.attachment end
+    return {kind = s.screenOff and "off" or "live"}
+end
+
+function M.forTurn(s, source)
+    local a = s.attachment
+    if a and a.kind ~= "live" then return a end
+    if not s.screenOff then return M.screen(source) end
 end
 
 function M.canReadLast(s)
@@ -70,7 +83,7 @@ function M.read(cx, s, kind)
     local data = cx.session:read(id, {scrollback = false, lines = 60, max_chars = 8000})
     if type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
     if kind == "last" then return lastCommand(pane, data.lines) end
-    return snapshot("screen", remote.context(data.lines, remote.running(pane), 60, 8000))
+    return M.screen({lines = data.lines, line = remote.running(pane), more = data.more})
 end
 
 return M

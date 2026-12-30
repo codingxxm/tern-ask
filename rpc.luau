@@ -3,7 +3,7 @@ local tern = require("tern")
 local t = require("./i18n")
 local rpc = {}
 
-function rpc.start(callbacks, model, mode)
+function rpc.start(callbacks, model, mode, initialReadOnly)
     local tools = {{
         name = "terminal_exec", loadMode = "essential",
         description = t("rpc_tool"),
@@ -13,7 +13,10 @@ function rpc.start(callbacks, model, mode)
         },
     }}
 
-    if mode == "chat" then tools = tern.json.array({}) end
+    -- A busy foreground program is temporary. Toggle host tools between
+    -- turns so a read-only question keeps the same conversation history.
+    local readOnly = mode == "chat" or initialReadOnly == true
+    local registration, registrationId = 0, "tools"
 
     local client = {}
     local child, active, queued, pending
@@ -44,8 +47,21 @@ function rpc.start(callbacks, model, mode)
         return ok
     end
 
-    function client:prompt(text)
+    local function register()
+        return send({id = registrationId, type = "set_host_tools",
+            tools = readOnly and tern.json.array({}) or tools})
+    end
+
+    function client:prompt(text, disableTools)
         if stopped or active or queued then return false end
+        local locked = mode == "chat" or disableTools == true
+        if locked ~= readOnly then
+            readOnly, ready = locked, false
+            registration = registration + 1
+            registrationId = "tools-" .. registration
+            queued = text
+            return register()
+        end
         if not ready then
             queued = text
             return true
@@ -71,18 +87,18 @@ function rpc.start(callbacks, model, mode)
 
     local function onFrame(f, cx)
         local kind = f.type
-        if kind == "response" and f.id == "tools" then
+        if kind == "response" and f.id == registrationId and not ready then
             if not f.success then return fail(t("rpc_register"), cx) end
             ready = true
             if queued then
                 local text = queued
                 queued = nil
-                client:prompt(text)
+                client:prompt(text, readOnly)
             end
         elseif kind == "rpc_frame_error" or kind == "rpc_chunk" then
             fail(t("rpc_too_large"), cx)
         elseif kind == "host_tool_call" then
-            if mode == "chat" or not active or f.toolName ~= "terminal_exec" or type(f.arguments) ~= "table"
+            if readOnly or not active or f.toolName ~= "terminal_exec" or type(f.arguments) ~= "table"
                 or type(f.arguments.command) ~= "string" or f.arguments.command == "" then
                 return reply(f.id, t("rpc_invalid_tool"), true)
             end
@@ -155,7 +171,7 @@ function rpc.start(callbacks, model, mode)
             fail(t("rpc_exit"), cx)
         end,
     })
-    send({id = "tools", type = "set_host_tools", tools = tools})
+    register()
     return client
 end
 

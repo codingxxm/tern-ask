@@ -1,0 +1,37 @@
+# Watch a real log while a model prompt appends lines. A range is pinned to its captured text.
+size 1450 880 1
+locale en
+ready
+run @stream-directory@ done
+run "printf '%s\\n' INFO-stream-sample-one sample-output > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "Read-only"
+click "[data-id='dock.composer.attachments.start']"
+plugins expect "Watching"
+key Escape
+wait 300
+key Meta+Enter
+plugins expect "Watching"
+click "[data-id='dock.watch.observe.show']"
+plugins expect "sample-output"
+type "analyze this log"
+key Enter
+plugins expect "Received first sample"
+plugins expect "ERROR stream-sample-two"
+shot watching
+click "[data-id='dock.watch.controls.stop']"
+plugins expect "Stopped"
+click "[data-id='dock.watch.observe.attach']"
+plugins expect "Watch sample"
+type "inspect"
+key Enter
+plugins expect "Attached watch sample=True dir=False"
+click "[data-id='dock.watch.controls.close']"
+plugins expect "Clear samples"
+click "[data-id='dock.watch.confirm.clear']"
+plugins expect "Watch output"
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished

@@ -1,0 +1,19 @@
+size 1320 790 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Chat only"
+click "[data-id='dock.composer.modes.chat']"
+plugins expect "Forced chat only"
+type "/cwd /private/example"
+key Enter
+plugins expect "Nothing was sent to the model"
+type "!/context auto"
+key Enter
+plugins expect "Directory controls"
+type "first question"
+key Enter
+plugins expect "Answer 1 in chat"
+shot controls

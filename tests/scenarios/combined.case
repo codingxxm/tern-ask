@@ -1,0 +1,44 @@
+# Branching after a manual SSH binding must forget the old destination.
+size 1440 850 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "cache-fault-37"
+key Enter
+plugins expect "Answer 1 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+key Escape
+plugins expect "Local background"
+type "/watch alert error"
+key Enter
+plugins expect "Notify once"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+plugins expect "Terminal sharing off"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "cache-fault-37"
+click "[data-id='main.record1.show_1']"
+plugins expect "Continue in new chat"
+click "[data-id='dock.history.detail.continue']"
+plugins expect "Start a new chat"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "History branch"
+plugins expect "Terminal sharing off"
+type "history branch check"
+key Enter
+plugins expect "Restored a single read-only summary"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Current terminal"
+click "[data-id='dock.composer.modes.auto']"
+plugins expect "Local background"
+plugins expect "Watch output"
+shot local-again

@@ -1,0 +1,19 @@
+size 1450 830 1
+locale en
+ready
+run "echo machine-A-only" done
+key Meta+Enter
+plugins expect "Local background"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+plugins expect "Terminal sharing off"
+type "cross check"
+key Enter
+plugins expect "Original screen withheld"
+click "[data-id='dock.composer.attachments.enable']"
+plugins expect "Recent screen"
+type "cross check"
+key Enter
+plugins expect "Separate source acknowledged"
+shot split-target

@@ -1,6 +1,7 @@
 local tern = require("tern")
 local remote = require("./remote")
 local attachments = require("./attachments")
+local terminalstate = require("./terminalstate")
 local rpc = require("./rpc")
 local target = require("./target")
 local detect = require("./detect")
@@ -11,8 +12,11 @@ local background = require("./background")
 local terminaljob = require("./terminaljob")
 local context = require("./context")
 local t = require("./i18n")
+local monitor = require("./monitor")(tern, remote, t, rpc, detect)
+local journal = require("./journal")
 local chats = {}
 local serial = 0
+local sources = require("./sources")
 
 local function nonce()
     serial = serial + 1
@@ -34,6 +38,7 @@ local function snapshot(cx, id, withHistory)
     return {
         kind = pane.kind, program = pane.program, promptReady = pane.at_prompt == true, busy = pane.busy == true,
         pane = id, cwd = pane.cwd, line = remote.running(pane), ms = running.ms or 0,
+        surface = data.surface == true, more = data.more,
         prompt = data.lines[#data.lines] or "", lines = data.lines, history = history,
     }
 end
@@ -78,8 +83,13 @@ local queries = {
     ["uname -s"] = "/usr/bin/uname -s", ["uname -a"] = "/usr/bin/uname -a",
 }
 
+local function evidenceOnly(s)
+    local a = s.attachment
+    return s.sourceReview ~= nil or (a and (a.readOnly or a.kind == "watch" or sources.restricted(a))) or false
+end
+
 local function canRestrict(s)
-    if s.production or s.checking or s.channelError or tern.runtime.os == "windows"
+    if evidenceOnly(s) or s.production or s.checking or s.readOnly or s.channelError or tern.runtime.os == "windows"
         or not s.destination or s.manualDest then return false end
     -- A typed alias, failed probe or foreground jump is not a verified
     -- background target, even if the user selected background explicitly.
@@ -87,7 +97,9 @@ local function canRestrict(s)
         and s.detected.autoMode == "ssh" and s.probeHost ~= nil)
 end
 
-local function stop(s)
+local function stop(s, retry)
+    if not retry or s.mode ~= "chat" then s.journalCarry = nil end
+    s.journalPending, s.journalView = nil, nil
     s.auto, s.restricted, s.offer = false, false, nil
     if s.client then s.client:stop(); s.client = nil end
     if s.timeout then s.timeout:cancel(); s.timeout = nil end
@@ -117,6 +129,7 @@ end
 
 local function close(s, cx)
     if s.dead then return end
+    monitor.clear(s,cx)
     s.dead = true
     dismiss(s, cx)
     chats[s.chat] = nil
@@ -141,8 +154,15 @@ local function chatZoom(cx, id, request)
     return layout.zoomed and layout.focus == id
 end
 
+local function sourceLabel(s)
+    local bg = s.detected and s.detected.background
+    local name = s.promptHost or (bg and bg.kind == "ssh" and bg.host)
+    local pane = t("ui_source_pane", {pane=tostring(s.source.pane)})
+    return name and (name .. " · " .. pane) or pane
+end
+
 local function contextView(s)
-    if not s.destination or (s.mode ~= "local" and s.mode ~= "ssh") then return nil end
+    if s.readOnly or not s.destination or (s.mode ~= "local" and s.mode ~= "ssh") then return nil end
     return {dir = s.context.dir, manual = s.overrides.dir ~= nil, localPane = s.mode == "local"}
 end
 
@@ -155,6 +175,41 @@ end
 
 local function trimRows(s)
     while #s.rows > 48 do table.remove(s.rows, 1) end
+    -- Only the newest 96 KiB of submitted, filtered text stay in memory.
+    local total = 0
+    for i = #s.rows, 1, -1 do
+        local r = s.rows[i].receipt
+        if r and r.text then
+            total = total + #r.text
+            if total > 98304 then r.text, r.expired = nil, true end
+        end
+    end
+end
+
+-- Process identity alone cannot tell whether an interactive SSH session
+-- is running a foreground program. Inspect only the current, unfiltered grid.
+local function writable(s, cx, now)
+    now = now or snapshot(cx, s.source.pane)
+    if not now or now.surface or now.kind ~= s.source.kind then return false end
+    local pane = cx.session:pane(s.source.pane)
+    local via = s.mode == "ssh" and "ssh" or (s.destination and s.destination.via)
+    return terminalstate.writable(pane, now.lines, via)
+end
+
+local function markReadOnly(s, value)
+    s.readOnly = value == true
+    if s.readOnly then
+        s.auto, s.restricted, s.offer, s.terminalApproved = false, false, nil, false
+    end
+end
+
+local function checkInput(s, cx, now)
+    -- An outer SSH process can stay unchanged while an inner command runs.
+    -- Auto should analyze that output first even if a separate SSH channel
+    -- is available. A deliberately chosen background target stays independent.
+    local autoSSH = s.mode == "ssh" and s.preference == "auto" and not s.manualDest
+        and (s.source.kind == "agent" or s.source.line ~= "" or s.source.busy)
+    markReadOnly(s, monitor.active(s) or s.sourceBusy or ((s.mode == "terminal" or autoSSH) and not writable(s, cx, now)))
 end
 
 -- A terminal fill is a handoff to an idle local shell, never execution.
@@ -165,13 +220,44 @@ local function canFill(s, cx)
         or (s.mode ~= "local" and not (s.mode == "terminal" and s.destination.via == "local"))
         or call.row.command:find("%c") or not current(s, cx) then return false end
     local now = snapshot(cx, s.source.pane)
-    if not now or not now.promptReady or now.busy or now.line ~= "" or now.cwd ~= s.source.cwd
+    if not now or not writable(s, cx, now) or not now.promptReady or now.busy or now.line ~= "" or now.cwd ~= s.source.cwd
         or (call.context.dir and call.context.dir ~= now.cwd) or now.prompt ~= s.source.prompt then return false end
-    -- Only unambiguous, unchanged, single-line prompts. Never erase input
-    -- or send a control key. A custom/unknown prompt can use Copy instead.
-    local prompt = remote.trim(now.prompt)
-    local prefix = prompt:match("^(.-)[$#%%>]$") or prompt:match("^(.-)❯$")
-    return prefix ~= nil and not prefix:find("[$#%%<>|;&`%c]") and not prefix:find("❯", 1, true)
+    return true
+end
+
+-- Offer explanations for a real failed local command. Remote sessions
+-- have no reliable exit code, so only label visible error text there.
+local function failure(s, cx)
+    if s.phase ~= "idle" or s.checking or s.readOnly or s.manualDest or s.screenOff
+        or s.sourceReview or (s.attachment and s.attachment.kind ~= "live") or not current(s, cx) then return end
+    local pane = cx.session:pane(s.source.pane)
+    if attachments.canReadLast(s) then
+        local last = pane.last
+        if type(last) == "table" and type(last.status) == "number" and last.status ~= 0 and last.status ~= 130 then
+            local a = attachments.read(cx, s, "last")
+            if a then return a, t("ui_failed_last", {code=tostring(last.status)}) end
+        end
+    elseif s.mode == "terminal" or s.mode == "ssh" then
+        local now = snapshot(cx, s.source.pane)
+        if not now or not writable(s, cx, now) then return end
+        local a = attachments.screen(now)
+        if a then
+            local recent = a.text:sub(-600):lower()
+            if recent:find("%f[%a]error%f[%A]") or recent:find("permission denied",1,true)
+                or recent:find("command not found",1,true) or recent:find("错误",1,true) then
+                return a, t("ui_error_lines")
+            end
+        end
+    end
+end
+
+local function offerFailure(s, cx)
+    local a, label = failure(s, cx)
+    if not a or s.ignoredFailure == a.text then s.failure = nil; return end
+    if not s.failure or s.failure.text ~= a.text then
+        s.failure = {text=a.text, id=nonce(), label=label}
+    end
+    return {id=s.failure.id, label=label}
 end
 
 local listen
@@ -188,7 +274,12 @@ local function paint(s, cx)
     end
     s.sending, s.dirty = true, false
     -- Bind a pre-authorization click to this idle composer only.
-    local allowIdleSession = not s.checking and not s.production and s.destination ~= nil
+    -- Opening a history / multi-pane review revokes existing grants, as
+    -- well as any approval click already in flight from a previous view.
+    if evidenceOnly(s) then
+        s.offer, s.auto, s.restricted, s.terminalApproved = nil, false, false, false
+    end
+    local allowIdleSession = not evidenceOnly(s) and not s.readOnly and not s.checking and not s.production and s.destination ~= nil
         and (s.mode ~= "terminal" or s.terminalApproved == true)
     if s.phase == "idle" and not (s.auto or s.restricted) and allowIdleSession then
         s.offer = s.offer or nonce()
@@ -202,10 +293,16 @@ local function paint(s, cx)
     end
     cx.hosts:send("local", {
         op = "view", token = s.token, rows = s.rows, phase = s.phase,
+        monitor = monitor.view(s),
         zoomed = s.zoomed, checking = s.checking, reset = s.reset,
-        attachment = s.phase == "idle" and s.attachment or nil, canReadLast = attachments.canReadLast(s),
-        attachRev = s.attachRev or 0,
+        journal = s.phase == "idle" and not s.checking and s.journalView or nil,
+        journalAuto = s.journalAuto,
+        attachment = s.phase == "idle" and attachments.view(s) or nil,
+        canReadLast = not s.readOnly and attachments.canReadLast(s), readOnly = s.readOnly, sourceBusy = s.sourceBusy,
+        attachRev = s.attachRev or 0, failure = offerFailure(s, cx),
+        sourceReview = s.sourceReview and s.sourceReview.view,
         mode = s.mode, target = s.target, reason = s.reason,
+        separateSource = s.manualDest and s.mode == "ssh" and sourceLabel(s) or nil,
         route = s.profile and s.profile.route, production = s.production,
         inferred = s.mode == "terminal" and s.promptHost ~= nil,
         probed = s.mode == "ssh" and s.probeHost or nil,
@@ -237,13 +334,25 @@ local function paint(s, cx)
 end
 
 local function setAttachment(s, cx, value)
+    sources.clear(s)
     s.attachment, s.attachRev = value, (s.attachRev or 0) + 1
     paint(s, cx)
 end
 
+-- Never replace a hand-picked attachment with an unseen live screen when
+-- a target changes. A live preview can simply be invalidated.
+local function discardAttachment(s)
+    sources.clear(s)
+    local a = s.attachment
+    if not a or a.kind == "none" then return end
+    s.attachment = nil
+    if a.kind ~= "live" then s.attachment = {kind = "none"} end
+    s.attachRev = (s.attachRev or 0) + 1
+end
+
 -- Call while the original terminal still has focus on a repeated shortcut.
 local function stageSelection(s, cx)
-    if s.phase ~= "idle" then return end
+    if s.phase ~= "idle" or (s.manualDest and s.screenOff) then return end
     local selected = attachments.selection(cx, s.source.pane)
     if selected then setAttachment(s, cx, selected) end
 end
@@ -254,18 +363,32 @@ local function chooseAttachment(s, cx, event)
         paint(s, cx)
         return
     end
-    local value = attachments.read(cx, s, event.value)
+    if type(event.value) == "string" and event.value:sub(1,3) == "src" then
+        if event.rev == (s.attachRev or 0) then sources.action(s,cx,event.value) end
+        return paint(s,cx)
+    end
+    if event.value == "live" or event.value == "off" then
+        s.screenOff = event.value == "off"
+        if s.screenOff then monitor.private(s) end
+        return setAttachment(s, cx, nil)
+    end
+    local preview = event.value == "preview"
+    if preview and attachments.view(s).kind ~= "live" then return paint(s, cx) end
+    local value = attachments.read(cx, s, preview and "screen" or event.value)
     if not value then
         cx:toast("warning", t("ui_attachment_missing"))
         paint(s, cx)
         return
     end
+    if preview then value.kind = "live" end
     setAttachment(s, cx, value)
 end
 
 local function syncLayout(s, cx, request)
     local zoomed = chatZoom(cx, s.chat, request)
-    if zoomed ~= s.zoomed then
+    local prior = s.readOnly
+    if s.phase == "idle" and not s.checking then checkInput(s, cx) end
+    if zoomed ~= s.zoomed or prior ~= s.readOnly then
         s.zoomed = zoomed
         paint(s, cx)
     end
@@ -286,9 +409,9 @@ local function halt(s, cx, message, lost, cancelled)
     else
         dismiss(s, cx)
     end
-    stop(s)
+    stop(s, not lost and not cancelled)
     s.phase = lost and "lost" or "idle"
-    if lost then s.checking = nil end
+    if lost then s.checking = nil; monitor.clear(s,cx) end
     table.insert(s.rows, {kind = "notice", text = message})
     trimRows(s)
     paint(s, cx)
@@ -360,6 +483,18 @@ local function execute(s, cx)
         if s.mode == "terminal" then return false end
         return (s.auto and not s.production) or call.hidden == true
     end
+    -- The shell can become occupied during review, or while checking
+    -- the process identity. Never launch the first byte in either case.
+    local function refuseBusy(n)
+        if s.mode ~= "terminal" then return false end
+        local now = snapshot(n, s.source.pane)
+        if now and writable(s, n, now) and now.prompt == call.prompt then return false end
+        markReadOnly(s, true)
+        s.turnReadOnly = true
+        finishTool(s, n, "error", t("terminal_busy"))
+        return true
+    end
+    if refuseBusy(cx) then return end
     if not s.destination or not current(s, cx) or not authorized(cx) then
         halt(s, cx, t("ssh_changed"), true)
         return
@@ -414,6 +549,7 @@ local function execute(s, cx)
     tick(s, call)
     routing.verify(s.source, s.destination, cx, function(verified, n)
         if not active() then return end
+        if refuseBusy(n) then return end
         if not verified or not current(s, n) or not authorized(n) then
             halt(s, n, t("ssh_changed"), true)
             return
@@ -533,7 +669,7 @@ local function switchMode(s, cx, event)
     local value = event.value
     if s.phase ~= "idle" or not s.modeTicket or event.ticket ~= s.modeTicket then return end
     if value ~= "auto" and value ~= "background" and value ~= "terminal" and value ~= "chat" then return end
-    if cx.session:focused() ~= s.chat or not current(s, cx) then
+    if s.sourceBusy or cx.session:focused() ~= s.chat or not current(s, cx) then
         cx:toast("warning", t("chat_verify"))
         paint(s, cx)
         return
@@ -550,8 +686,10 @@ local function switchMode(s, cx, event)
     end
     local wasAuto, prevMode = s.auto or s.restricted, s.mode
     s.preference = value
+    s.journalPending, s.journalCarry = nil, nil
     s.channelError = false
     applyRoute(s, true)
+    checkInput(s, cx)
     if s.mode ~= prevMode and s.client then
         s.client:stop()
         s.client = nil
@@ -597,7 +735,7 @@ local function decide(s, cx, event)
         return
     end
     if event.op == "enable_session" or event.op == "enable_restricted" then
-        if s.production or s.checking or s.phase ~= "idle" or not s.offer or event.ticket ~= s.offer then return end
+        if evidenceOnly(s) or s.production or s.checking or s.readOnly or s.phase ~= "idle" or not s.offer or event.ticket ~= s.offer then return end
         local limited = event.op == "enable_restricted"
         if limited and not canRestrict(s) then return end
         if s.mode == "terminal" and not s.terminalApproved then return end
@@ -657,7 +795,19 @@ local function callbacks(s)
             if s.dead or s.phase ~= "working" then return end
             local script, reason = remote.prepare(command)
             if s.interrupted then script, reason = nil, t("chat_stop_tools") end
-            if s.checking or not s.destination or s.channelError then
+            local prompt
+            if s.mode == "terminal" and not s.turnReadOnly then
+                local live = snapshot(cx, s.source.pane)
+                if live and writable(s, cx, live) and live.prompt == s.turnPrompt then
+                    prompt = live.prompt
+                else
+                    markReadOnly(s, true)
+                    s.turnReadOnly = true
+                end
+            end
+            if s.turnReadOnly then
+                script, reason = nil, t("terminal_busy")
+            elseif s.checking or not s.destination or s.channelError then
                 script, reason = nil, t("chat_explain")
             end
             if not script then
@@ -694,7 +844,7 @@ local function callbacks(s)
                 inferred = s.mode == "terminal" and s.promptHost ~= nil}
             table.insert(s.rows, row)
             trimRows(s)
-            s.call = {id = id, ticket = nonce(), row = row, context = s.context}
+            s.call = {id = id, ticket = nonce(), row = row, context = s.context, prompt = prompt}
             if s.mode == "terminal" and cx.session:focused() ~= s.chat then s.auto = false end
             local limited = s.restricted and canRestrict(s) and queries[script]
             if limited then
@@ -719,6 +869,7 @@ local function callbacks(s)
             end
             if s.timeout then s.timeout:cancel(); s.timeout = nil end
             s.phase = "idle"
+            journal.completed(s, cx)
             paint(s, cx)
         end,
         error = function(reason, cx)
@@ -799,34 +950,87 @@ local function recheckAuto(s, now)
     end
 end
 
-local function submit(s, text, cx, attachRev)
+local function monitorRefresh(s, cx)
+    if s.phase == "idle" and not s.checking then checkInput(s,cx) end
+    paint(s,cx)
+end
+
+-- Record exactly the payload selected at submit time, never re-read the
+-- terminal on expansion. Only count a delta when the two grids overlap.
+local function receipt(s, data, chosen, private)
+    local text = data.screen
+    local r = {at=os.date("%H:%M:%S"), source=data.screenSource == "panes" and t("ui_sources_panes") or sourceLabel(s), kind=data.screenSource,
+        target=data.mode ~= "chat" and s.target or nil, mode=data.mode,
+        dir=data.context and data.context.dir, text=text, private=private == true,
+        clipped=chosen and chosen.clipped}
+    if not text then return r end
+    local lines, hidden = {}, 0
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        table.insert(lines, line)
+        if line:find(t("hidden"), 1, true) then hidden = hidden + 1 end
+    end
+    r.count, r.hidden = #lines, hidden
+    if r.kind == "screen" then
+        for i = #s.rows, 1, -1 do
+            local last = s.rows[i].receipt
+            if last then
+                if last.text and last.kind == "screen" and last.source == r.source and last.target == r.target then
+                    if text == last.text then r.same = true
+                    else
+                        local before = "\n" .. last.text
+                        for n = #lines - 1, 1, -1 do
+                            local prefix = "\n" .. table.concat(lines, "\n", 1, n)
+                            if before:sub(-#prefix) == prefix then r.added = #lines - n; break end
+                        end
+                    end
+                end
+                break
+            end
+        end
+    end
+    return r
+end
+
+local function submit(s, text, cx, attachRev, explainOnly)
     if s.phase ~= "idle" then return end
     if s.checking then return paint(s, cx) end
     dismiss(s, cx)
     local q = remote.trim(text)
     local private = q:sub(1, 1) == "!"
+    local skipHistory = private
     if private then q = remote.trim(q:sub(2)) end
     if q == "" then paint(s, cx); return end
-    local now = current(s, cx) and snapshot(cx, s.source.pane, true)
+    local guard = evidenceOnly(s) or (attachRev ~= nil and attachRev ~= (s.attachRev or 0))
+    if monitor.handle(s,cx,q,monitorRefresh,private) then return end
+    if sources.request(s,cx,q,private,attachRev) then return paint(s,cx) end
+    local now = snapshot(cx, s.source.pane, true)
+    if now and (now.kind ~= s.source.kind or (not s.sourceBusy and not current(s, cx))) then now = nil end
     if not now then halt(s, cx, t("chat_offline"), true); return end
     -- Explicit manual SSH binding or rebinding. Accept one literal SSH alias/host only.
     if q == "/ssh" or q:match("^/ssh%s") then
         local name = q:match("^/ssh%s+(%S+)$")
         local dest = name and name:sub(1, 1) ~= "-" and target.fromArgv({"ssh", name})
-        if dest and routing.owned(cx, now.pane) then
+        if s.sourceBusy then
+            table.insert(s.rows, {kind = "notice", text = t("ui_readonly")})
+            trimRows(s)
+        elseif dest and routing.owned(cx, now.pane) then
             stop(s)
             now.lines, now.history = nil, nil
             s.source = now
-            s.attachment = nil
-            s.manualDest = dest
+            discardAttachment(s)
+            monitor.clear(s,cx)
+            -- A manual override changes only the execution destination.
+            -- Keep the original route intact for foreground verification.
+            s.manualDest, s.screenOff, s.localViewer = dest, true, false
+            s.attachRev = (s.attachRev or 0) + 1
             s.probeHost, s.restricted = nil, false
             s.detected = s.detected or {canTerminal = true}
-            s.detected.background = dest
             s.preference = "background"
             s.overrides = {}
             s.channelError = false
             applyRoute(s, true)
-            table.insert(s.rows, {kind = "notice", text = t("manual_ssh", {host = dest.host})})
+            checkInput(s, cx)
+            table.insert(s.rows, {kind = "notice", text = t("manual_ssh", {host = dest.host}) .. " " .. t("ui_split_notice")})
             trimRows(s)
         else
             table.insert(s.rows, {kind = "notice", text = t("manual_help")})
@@ -835,21 +1039,45 @@ local function submit(s, text, cx, attachRev)
         paint(s, cx)
         return
     end
+    -- Reserve control messages regardless of execution mode (including
+    -- private, chat-only and temporarily read-only turns).
+    local control = q:match("^(%S+)")
+    local isDirectory = control == "/cwd" or control == "/context"
+    local approvedEvidence = not private and sources.restricted(s.attachment)
     local oldMode, oldTarget = s.mode, s.target
-    recheckAuto(s, now)
-    if (oldMode ~= s.mode or oldTarget ~= s.target) and s.attachment and s.attachment.kind ~= "none" then
-        s.attachment = nil
+    if not s.sourceBusy then recheckAuto(s, now) end
+    checkInput(s, cx, now)
+    if oldMode ~= s.mode or oldTarget ~= s.target then
+        discardAttachment(s)
+        monitor.clear(s,cx)
+        checkInput(s, cx, now)
     end
-    local attachment = s.attachment
+    if isDirectory then
+        if s.readOnly or (s.mode ~= "local" and s.mode ~= "ssh") then
+            table.insert(s.rows, {kind="notice", text=t("ctx_unavailable")})
+            trimRows(s)
+        else
+            refreshContext(s, now.prompt, q)
+        end
+        return paint(s, cx)
+    end
+    local attachment = attachments.view(s)
+    if approvedEvidence and not sources.restricted(attachment) then
+        cx:toast("warning",t("ui_sources_stale"))
+        return paint(s,cx)
+    end
     -- A late host event must not attach a newly staged, unseen selection.
-    private = private or (attachment and attachment.kind == "none")
+    private = private or attachment.kind == "none" or attachment.kind == "off"
         or (attachRev ~= nil and attachRev ~= (s.attachRev or 0))
     -- Discard scrollback history immediately; never send it to the model.
     now.history = nil
-    local data = {question = q, mode = s.mode,
+    s.turnReadOnly = s.mode == "chat" or s.readOnly or guard or explainOnly == true or evidenceOnly(s)
+    s.turnPrompt = s.mode == "terminal" and not s.turnReadOnly and now.prompt or nil
+    local data = {question = q, mode = s.turnReadOnly and "chat" or s.mode,
+        terminalBusy = s.readOnly or nil,
         shell = s.mode == "local" and tern.runtime.os == "windows" and "powershell" or "sh"}
-    if s.mode == "local" or s.mode == "ssh" then
-        if refreshContext(s, now.prompt, q) then paint(s, cx); return end
+    if not s.turnReadOnly and (s.mode == "local" or s.mode == "ssh") then
+        refreshContext(s, now.prompt, "")
         local ctx = s.context
         data.context = {hasDirectory = ctx.dir ~= nil}
         if not private and ctx.dir and remote.context({ctx.dir}, "") == ctx.dir
@@ -857,27 +1085,56 @@ local function submit(s, text, cx, attachRev)
             data.context.dir = ctx.dir
         end
     end
-    if attachment and not private then
-        data.screen, data.screenSource = attachment.text, attachment.kind
+    local chosen
+    if not private then
+        chosen = attachments.forTurn(s, now)
+        if chosen then
+            data.screen, data.screenSource = chosen.text, chosen.kind
+            if s.manualDest and data.mode == "ssh" then
+                data.screenOrigin, data.executionTarget = sourceLabel(s), s.target
+            end
+        end
     end
-    s.attachment = nil
+    sources.clear(s)
+    s.attachment, s.attachRev = nil, (s.attachRev or 0) + 1
     if not s.client then
-        local ok, client = pcall(rpc.start, callbacks(s), cx.settings:get("carly.model"), s.mode)
+        -- A local viewer opened mid-command is temporarily read-only. Keep
+        -- omp in the same process with zero tools until the next idle turn.
+        local clientMode = s.localViewer and s.preference ~= "chat" and "local" or s.mode
+        local ok, client = pcall(rpc.start, callbacks(s), cx.settings:get("carly.model"), clientMode, s.turnReadOnly)
         if not ok then halt(s, cx, t("chat_start")); return end
         s.client = client
     end
     s.failed, s.cancelled = false, false
     s.phase, s.offer, s.modeTicket, s.invalid, s.interrupted, s.channelError = "working", nil, nil, 0, false, false
-    table.insert(s.rows, {kind = "user", text = q})
+    s.turnNumber = (s.turnNumber or 0) + 1
+    table.insert(s.rows, {kind="user", text=q, key="q" .. s.turnNumber, receipt=receipt(s, data, chosen, private)})
+    journal.question(s, s.rows[#s.rows], skipHistory, data)
     trimRows(s)
     arm(s)
     paint(s, cx)
-    if not s.client:prompt("Terminal question (JSON)\n" .. tern.json.encode(data)) then
+    if not s.client:prompt("Terminal question (JSON)\n" .. tern.json.encode(data), s.turnReadOnly) then
         halt(s, cx, t("chat_send"))
     end
 end
 
+local function diagnose(s, cx, ev)
+    local a = failure(s, cx)
+    if not a or not s.failure or s.failure.id ~= ev.id or s.failure.text ~= a.text
+        or not s.modeTicket or ev.ticket ~= s.modeTicket or cx.session:focused() ~= s.chat then
+        return paint(s, cx)
+    end
+    s.ignoredFailure = a.text
+    local prompts = {diagnose="ui_diagnose_q", remedy="ui_remedy_q", investigate="ui_investigate_q"}
+    if prompts[ev.choice] then
+        s.attachment = a
+        return submit(s, t(prompts[ev.choice]), cx, s.attachRev, true)
+    end
+    paint(s, cx)
+end
+
 local function reveal(s, cx)
+    monitor.dismiss(s,cx)
     local pane = cx.session:pane(s.chat)
     if not pane then return end
     if pane.parked and cx.session:tab_of(s.source.pane) then
@@ -902,11 +1159,21 @@ local function hide(s, cx)
     cx.layout:focus(s.source.pane)
 end
 
-local function resetChat(s, cx)
+local function resetChat(s, cx, branch)
+    sources.clear(s)
+    monitor.clear(s,cx)
     dismiss(s, cx)
     stop(s)
     s.rows, s.reset, s.modeTicket = tern.json.array({}), nonce(), nil
     s.attachment, s.terminalApproved, s.channelError = nil, false, false
+    journal.reset(s, branch)
+    if branch then
+        s.manualDest, s.overrides = nil, {}
+        s.preference, s.screenOff = "chat", true
+        s.attachRev = (s.attachRev or 0) + 1
+        applyRoute(s, true)
+        checkInput(s, cx)
+    end
     paint(s, cx)
 end
 
@@ -921,6 +1188,15 @@ listen = function(s, cx)
             end
             if event.op == "ask" then
                 submit(s, event.text, n, event.attachRev)
+            elseif event.op == "diagnose" then
+                diagnose(s, n, event)
+            elseif event.op == "watch" then
+                if s.phase == "idle" and s.modeTicket and event.ticket == s.modeTicket
+                    and n.session:focused() == s.chat and type(event.value) == "string" then
+                    monitor.handle(s,n,"/watch " .. event.value,monitorRefresh)
+                else
+                    paint(s,n)
+                end
             elseif event.op == "attachment" then
                 chooseAttachment(s, n, event)
             elseif event.op == "hide" and s.phase ~= "lost" then
@@ -929,6 +1205,18 @@ listen = function(s, cx)
                 and s.modeTicket and event.ticket == s.modeTicket and n.session:focused() == s.chat then
                 if event.op == "end_chat" then return close(s, n) end
                 resetChat(s, n)
+            elseif event.op == "journal" then
+                local branch
+                if s.phase == "idle" and s.modeTicket and event.ticket == s.modeTicket
+                    and n.session:focused() == s.chat then
+                    -- History navigation must not invalidate a staged /scroll or
+                    -- @pane snapshot. Scope stale clicks to the history view.
+                    if event.revision == (s.journalView and s.journalView.revision) then
+                        branch = journal.action(s, event, n)
+                        if s.journalView then s.journalView.revision = nonce() end
+                    end
+                end
+                if branch then resetChat(s, n, branch) else paint(s, n) end
             elseif event.op == "layout" then
                 syncLayout(s, n, event.value)
             elseif event.op == "mode" then
@@ -995,6 +1283,17 @@ local function inspectRoute(cx, source, done)
 end
 
 
+-- Only resume a foreground viewer in the same local pane. Never carry a
+-- chat from an unknown wrapper, interactive login or container into a shell.
+local function localViewer(cx, src)
+    if src.kind ~= "terminal" or not src.busy or src.line == "" or not routing.owned(cx, src.pane)
+        or src.line:find("[;&|<>]") then return false end
+    local program = (src.line:match("^%s*(%S+)") or ""):gsub("^.*/", "")
+    return program == "tail" or program == "top" or program == "htop" or program == "less"
+        or program == "journalctl" or program == "watch"
+        or ((program == "kubectl" or program == "docker") and src.line:match("%slogs%s") ~= nil)
+end
+
 local function open(cx, source, call)
     if not call then
         for _, existing in pairs(chats) do
@@ -1005,7 +1304,7 @@ local function open(cx, source, call)
         end
     end
 
-    local initialAttachment = attachments.initial(cx, source)
+    local initialAttachment = attachments.selection(cx, source.pane)
     -- Register before probing SSH. The user may type while Ask checks the target.
     local token = nonce()
     local id = cx:new_block("tern-ask.chat", {token}, "beside")
@@ -1034,10 +1333,13 @@ local function open(cx, source, call)
         s.launchProfile, s.probeHost = plan.profile, plan.probeHost
         if plan.profile and plan.profile.policy == "chat" then s.preference = "chat" end
         applyRoute(s, true)
+        s.sourceBusy = plan.autoMode == "chat" and source.busy
+        s.localViewer = s.sourceBusy and localViewer(freshCx, source)
+        checkInput(s, freshCx)
         if plan.profile and plan.profile.policy == "restricted" and canRestrict(s) then
             s.restricted = true
         end
-        if s.mode == "chat" and s.preference ~= "chat" then
+        if s.mode == "chat" and s.preference ~= "chat" and not s.sourceBusy then
             table.insert(s.rows, {kind = "notice", text = t("chat_unavailable")})
         end
         paint(s, freshCx)
@@ -1046,13 +1348,17 @@ end
 
 -- Shell hooks can arrive in pairs or in rapid succession. Revoke permission
 -- immediately, but wait for the final prompt before classifying the new target.
-local function sourceChanged(s, cx, started)
+local function sourceChanged(s, cx, started, finishedLine)
     if s.dead or s.phase == "lost" then return end
+    s.journalPending, s.journalCarry = nil, nil
     dismiss(s, cx)
+    s.ignoredFailure, s.failure = nil, nil
+    sources.clear(s)
     local epoch = (s.routeEpoch or 0) + 1
     s.routeEpoch, s.checking = epoch, true
+    if s.phase == "working" then s.turnReadOnly = true end
     s.auto, s.restricted, s.offer, s.terminalApproved, s.modeTicket = false, false, nil, false, nil
-    if s.attachment and s.attachment.kind ~= "none" then s.attachment = nil end
+    if s.attachment and s.attachment.kind == "live" then discardAttachment(s) end
     if s.phase == "approval" or (s.call and (s.call.terminal or not s.call.canInterrupt)) then
         stop(s)
         s.phase = "idle"
@@ -1071,15 +1377,27 @@ local function sourceChanged(s, cx, started)
         inspectRoute(n, src, function(fresh, plan)
             if s.dead or s.routeEpoch ~= epoch or s.phase == "lost" then return end
             local before, after = s.detected.background, plan.background
+            if s.monitor and ((after and after.kind ~= "local") or plan.autoMode == "terminal"
+                or (before and before.kind ~= "local")) then
+                monitor.clear(s,fresh)
+            end
             -- An ordinary foreground process may run for minutes. Leave the
             -- conversation and draft alone until its command_finished hook.
             if started and before and before.kind == "local" and plan.autoMode == "chat" then
-                s.checking = "busy"
+                s.checking, s.sourceBusy = false, true
+                markReadOnly(s, true)
                 return paint(s, fresh)
             end
             local same = not s.manualDest and before and after and before.kind == "local"
                 and after.kind == "local" and before.identity == after.identity and s.source.program == src.program
+            if s.localViewer and not started and finishedLine == s.source.line and after and after.kind == "local"
+                and src.kind == "terminal" and src.promptReady and not src.busy and src.line == ""
+                and s.source.cwd == src.cwd and routing.owned(fresh, src.pane) then
+                same = true
+            end
+            s.localViewer = plan.autoMode == "chat" and localViewer(fresh, src)
             if not same then
+                discardAttachment(s)
                 stop(s)
                 s.overrides, s.manualDest, s.phase = {}, nil, "idle"
                 if s.preference ~= "chat" then s.preference = "auto" end
@@ -1092,7 +1410,9 @@ local function sourceChanged(s, cx, started)
             s.launchProfile, s.probeHost = plan.profile, plan.probeHost
             if plan.profile and plan.profile.policy == "chat" then s.preference = "chat" end
             s.checking, s.channelError = false, false
+            s.sourceBusy = plan.autoMode == "chat" and src.busy
             applyRoute(s, true)
+            checkInput(s, fresh)
             paint(s, fresh)
         end)
     end
@@ -1181,7 +1501,8 @@ pcall(tern.on, "zoom_changed", function(ev, cx)
 end)
 pcall(tern.on, "notification_action", function(ev, cx)
     for _, s in pairs(chats) do
-        if s.noticeId and ev.id == s.noticeId then
+        if (s.noticeId and ev.id == s.noticeId)
+            or (s.monitor and s.monitor.noticeId and ev.id == s.monitor.noticeId) then
             reveal(s, cx)
             return
         end
@@ -1190,6 +1511,7 @@ end)
 for _, name in ipairs({"focus", "command_started", "command_finished", "pane_closed", "title"}) do
     tern.on(name, function(ev, cx)
         if name == "focus" and chats[ev.pane] then
+            monitor.dismiss(chats[ev.pane],cx)
             dismiss(chats[ev.pane], cx)
             syncLayout(chats[ev.pane], cx)
         end
@@ -1197,6 +1519,10 @@ for _, name in ipairs({"focus", "command_started", "command_finished", "pane_clo
         if name == "command_started" or name == "command_finished" or name == "pane_closed" then
             for _, s in pairs(chats) do
                 if name == "pane_closed" then syncLayout(s, cx) end
+                if s.source.pane ~= ev.pane and sources.changed(s,ev.pane) then
+                    cx:toast("warning",t("ui_sources_stale"))
+                    paint(s,cx)
+                end
                 if s.source.pane == ev.pane then
                     local ownTerminal = s.mode == "terminal" and name ~= "pane_closed"
                         and type(ev.line) == "string" and s.lastTerminalMarker ~= nil
@@ -1210,7 +1536,8 @@ for _, name in ipairs({"focus", "command_started", "command_finished", "pane_clo
                         if pane and pane.parked then close(s, cx)
                         else halt(s, cx, t("chat_end"), true) end
                     else
-                        sourceChanged(s, cx, name == "command_started")
+                        if name == "command_finished" then monitor.finished(s,cx,monitorRefresh,ev.line) end
+                        sourceChanged(s, cx, name == "command_started", ev.line)
                     end
                 end
             end
@@ -1222,3 +1549,4 @@ tern.on("unload", function()
     for _, s in pairs(chats) do close(s) end
 end)
 tern.timer(0, setupMacShortcut)
+journal.sweep()

@@ -1,0 +1,47 @@
+# The chooser reads no other screen until Preview selected.
+size 1640 870 1
+locale zh-CN
+ready
+run "clear; echo stream-A; echo password=private-A" done
+split right
+ready
+run "clear; echo stream-B; echo password=private-B" done
+key Meta+Enter
+plugins expect "本地后台执行"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "@ 多终端"
+click "[data-id='dock.composer.attachments.srcpanes']"
+plugins expect "多终端对比"
+click "[data-id='dock.composer.attachments.srcpick1']"
+plugins expect "已选 1/4"
+click "[data-id='dock.composer.attachments.srcpick2']"
+plugins expect "已选 2/4"
+shot choose
+click "[data-id='dock.composer.attachments.srcread']"
+plugins expect "stream-A"
+plugins expect "stream-B"
+plugins expect "已隐藏"
+plugins expect "仅本轮附加"
+shot previews
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "@ 多终端"
+type "compare panes"
+key Enter
+plugins expect "Verified two panes 1"
+plugins expect "本地后台执行"
+type "normal turn"
+key Enter
+plugins expect "Answer 2 in local"
+type "@"
+key Enter
+plugins expect "多终端对比"
+key Escape
+plugins expect "已关联当前终端"
+type "/scroll"
+key Enter
+plugins expect "仅本轮附加"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "预览"
+type "!omit these sources"
+key Enter
+plugins expect "Private evidence stayed read-only"

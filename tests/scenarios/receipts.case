@@ -1,0 +1,22 @@
+size 1420 820 1
+locale zh-CN
+ready
+run "echo sample-output; echo password=redaction-fixture" done
+key Meta+Enter
+plugins expect "已关联当前终端"
+type "inspect"
+key Enter
+plugins expect "Attached screen sample=True dir=True"
+plugins expect "已隐藏"
+focus left
+run "clear" done
+focus right
+shot collapsed
+click "[data-id='main.receiptq1']"
+plugins expect "本轮已发送"
+plugins expect "sample-output"
+plugins expect "[已隐藏]"
+shot sent
+type "!inspect"
+key Enter
+plugins expect "未附屏幕和目录"
