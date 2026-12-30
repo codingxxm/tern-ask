@@ -78,8 +78,9 @@ for _, platform in ipairs({"macos", "linux", "windows"}) do
     saved.opts.stdout("hello")
     saved.opts.stderr("api_key=private")
     assert(calls.text == "hello\nhidden")
-    for _=1,300 do saved.opts.stdout("more") end
-    assert(calls.updates == 181 and calls.text:match("truncated$"))
+    for i=1,300 do saved.opts.stdout("more-" .. i) end
+    assert(calls.updates == 302 and calls.text:find("omitted_lines", 1, true))
+    assert(calls.text:match("^hello\nhidden\n") and calls.text:match("more%-300$"))
     saved.opts.exit({status=255})
     assert(calls.code == 255 and not calls.error and not j:interrupt())
 

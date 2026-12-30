@@ -167,27 +167,12 @@ function M.parseLines(lines, marker)
     }
 end
 
-local function collectLines(lines, truncatedPrefix)
-    local append, output = remote.collector()
-    local capped = false
-    if truncatedPrefix then
-        append(t("truncated"))
-    end
-    for _, line in ipairs(lines) do
-        if not append(line) then
-            capped = true
-            break
-        end
-    end
-    return output(), capped
-end
-
 function M.start(paneId, script, marker, handlers, cx)
     local plan = M.buildCommand(script, marker)
     local job = {m1 = plan.m1, terminal = true}
     local ended, started, chunksSent = false, false, false
     local pollTimer, watchdog
-    local lastOutput, frozenOutput = nil, nil
+    local lastOutput, savedPrefix
 
     local function clearTimers()
         if pollTimer then pollTimer:cancel(); pollTimer = nil end
@@ -221,15 +206,26 @@ function M.start(paneId, script, marker, handlers, cx)
         return data.lines
     end
 
-    local function computeOutput(parsed)
-        if parsed.beginIndex then
-            local text, capped = collectLines(parsed.outputLines, false)
-            if capped and not frozenOutput then frozenOutput = text end
-            return frozenOutput or text
+    local function computeOutput(parsed, lines)
+        -- Reread the bounded snapshot on each poll, including after the
+        -- display fills. Never count the same lines across multiple polls.
+        local selected = parsed.outputLines
+        local prefix
+        if not parsed.beginIndex then
+            prefix = savedPrefix or {}
+            if not parsed.endIndex then selected = lines end
+            -- BEGIN of a PEM block may have scrolled out before our first
+            -- poll. Redact through a visible unmatched END in that case.
+            for _, line in ipairs(selected) do
+                local s = stripAnsi(line)
+                if s:find("BEGIN .-PRIVATE KEY") then break end
+                if s:find("END .-PRIVATE KEY") then prefix.hide = true; break end
+            end
         end
-        if frozenOutput then return frozenOutput end
-        local text = collectLines(parsed.outputLines, true)
-        return text
+        local append, output, snapshot = remote.collector(prefix)
+        for _, line in ipairs(selected) do append(line) end
+        savedPrefix = snapshot()
+        return output()
     end
 
     local function inspect(n)
@@ -245,6 +241,12 @@ function M.start(paneId, script, marker, handlers, cx)
         end
         local parsed = M.parseLines(lines, marker)
         if plan.chunked and not chunksSent and parsed.readyIndex then
+            -- The user may switch panes while the loader waits for the PTY.
+            -- Never resume by injecting a script into an unfocused shell.
+            if handlers.canWrite and not handlers.canWrite(n) then
+                fail("terminal_unfocused", n)
+                return
+            end
             chunksSent = true
             for _, chunk in ipairs(plan.chunks) do
                 local ok = pcall(function() n:run(paneId, chunk .. "\r") end)
@@ -261,7 +263,7 @@ function M.start(paneId, script, marker, handlers, cx)
             if ended or not handlers then return end
         end
         if not started then return end
-        local text = computeOutput(parsed)
+        local text = computeOutput(parsed, lines)
         if parsed.endIndex then
             finish(text, parsed.exitCode, n)
             return
@@ -295,7 +297,7 @@ function M.start(paneId, script, marker, handlers, cx)
         if not lines then return false end
         local parsed = M.parseLines(lines, marker)
         if parsed.endIndex then
-            finish(computeOutput(parsed), parsed.exitCode, n)
+            finish(computeOutput(parsed, lines), parsed.exitCode, n)
             return "finished"
         end
         local ok = pcall(function() n:run(paneId, "\3") end)

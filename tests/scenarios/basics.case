@@ -1,0 +1,28 @@
+size 1320 760 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "hello"
+key Enter
+plugins expect "Answer 1 in local"
+type "execute"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Result 2 ok"
+plugins expect "test-ok"
+type "reject"
+key Enter
+plugins expect "Allow once"
+key Escape
+plugins expect "Result 3 failed"
+type "/ssh fixture"
+key Enter
+plugins expect "Background SSH"
+type "execute"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Result 1 ok"
+shot ssh

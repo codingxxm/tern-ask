@@ -1,0 +1,32 @@
+# A second terminal on the very same machine gets an independent model and draft.
+size 1480 890 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "first"
+key Enter
+plugins expect "Answer 1 in local"
+type "source A"
+plugins expect "source A"
+key Escape
+wait 300
+ready
+split right
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "second"
+key Enter
+plugins expect "Answer 1 in local"
+type "source B"
+plugins expect "source B"
+key Escape
+wait 300
+ready
+focus left
+key Meta+Enter
+plugins expect "source A"
+key Enter
+plugins expect "Answer 2 in local"
+shot isolated

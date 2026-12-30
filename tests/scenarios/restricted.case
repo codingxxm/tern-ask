@@ -1,0 +1,25 @@
+size 1320 760 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.enable_restricted']"
+plugins expect "Limited auto on"
+type "diagnose"
+key Enter
+plugins expect "Result 1 ok"
+type "compound"
+key Enter
+plugins expect "Allow once"
+plugins expect "pwd; printf extra"
+key Escape
+plugins expect "Result 2 failed"
+plugins expect "Limited auto on"
+shot limited
+click "[data-id='dock.composer.bar.revoke_session']"
+plugins expect "Allow all this session"
+type "diagnose"
+key Enter
+plugins expect "Allow once"
+key Escape
+plugins expect "Result 3 failed"

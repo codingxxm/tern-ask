@@ -1,0 +1,40 @@
+size 1340 780 1
+locale zh-CN
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+type "one"
+key Enter
+plugins expect "Answer 1 in local"
+type "保留的草稿"
+plugins expect "保留的草稿"
+focus left
+key Meta+Enter
+plugins expect "保留的草稿"
+shot refocus
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "分屏"
+key Escape
+wait 300
+ready
+shot parked
+key Meta+Enter
+plugins expect "全屏"
+plugins expect "保留的草稿"
+key Enter
+plugins expect "Answer 2 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "新建对话"
+click "[data-id='dock.composer.chats.new_chat']"
+wait 350
+shot cleared
+type "fresh"
+key Enter
+plugins expect "Answer 1 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "结束对话"
+click "[data-id='dock.composer.chats.end_chat']"
+wait 300
+ready
+run "printf returned" done
+expect "returned"

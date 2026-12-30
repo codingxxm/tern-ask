@@ -1,0 +1,41 @@
+# End-to-end follow-up after an approval is superseded by a manual command.
+size 1280 760 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "execute"
+key Enter
+plugins expect "Allow once"
+focus left
+run "pwd" done
+focus right
+plugins expect "pending command was canceled"
+plugins expect "Allow all this session"
+type "inspect"
+plugins expect "inspect"
+key Escape
+wait 300
+ready
+run "clear; echo sample-output" done
+down 12 60
+move 118 60
+up 118 60
+key Meta+Enter
+plugins expect "Selection"
+plugins expect "inspect"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "sample-output"
+shot selected
+key Enter
+plugins expect "Attached selection sample=True dir=True"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Selection"
+click "[data-id='dock.composer.attachments.screen']"
+plugins expect "Preview"
+click "[data-id='dock.composer.attachments.remove']"
+plugins expect "Omit text and directory"
+type "inspect"
+key Enter
+plugins expect "Attached none sample=False dir=False"
+shot removed

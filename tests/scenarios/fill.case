@@ -1,0 +1,15 @@
+size 1280 720 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "run"
+key Enter
+plugins expect "Edit command"
+click "[data-id='dock.composer.tools.fill_script']"
+wait 300
+shot handoff
+expect "printf APPROVAL_A"
+type "MARK"
+expect "APPROVAL_AMARK"
+shot typing

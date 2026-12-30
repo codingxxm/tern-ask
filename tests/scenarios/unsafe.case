@@ -1,0 +1,22 @@
+size 1190 600 1
+locale zh-CN
+ready
+type "draft"
+key Meta+Enter
+plugins expect "本地后台执行"
+type "run"
+key Enter
+plugins expect "编辑命令"
+click "[data-id='dock.composer.tools.fill_script']"
+plugins expect "允许一次"
+click "[data-id='dock.composer.tools.edit_script']"
+plugins expect "查看修改"
+type "D"
+key Escape
+plugins expect "允许一次"
+click "[data-id='dock.composer.bar.deny']"
+plugins expect "OUTPUT:"
+shot rejected
+focus left
+type "mark"
+expect "draftmark"

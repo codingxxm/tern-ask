@@ -1,0 +1,33 @@
+size 1330 780 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "first"
+key Enter
+plugins expect "Answer 1 in local"
+type "draft retained"
+plugins expect "draft retained"
+focus left
+wait 200
+run "pwd" done
+run "cd /tmp" done
+focus right
+plugins expect "Directory /tmp"
+plugins expect "draft retained"
+key Enter
+plugins expect "Answer 2 in local"
+click "[data-id='dock.composer.bar.enable_session']"
+plugins expect "Auto-run enabled"
+focus left
+wait 200
+run "sleep 0.6" done
+ready
+wait 300
+focus right
+shot after-sleep
+plugins expect "Allow all this session"
+type "still here"
+key Enter
+plugins expect "Answer 3 in local"
+shot continued

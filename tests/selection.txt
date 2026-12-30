@@ -1,0 +1,14 @@
+# Select only the synthetic command's output before the split steals focus.
+size 1280 720 1
+locale en
+ready
+run "echo marked-output" done
+down 12 79
+move 120 79
+up 120 79
+plugins run plugin.tern-ask.ask
+plugins expect "Selection"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "marked-output"
+type "!private-turn"
+plugins expect "Omit text and directory"

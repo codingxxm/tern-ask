@@ -27,8 +27,9 @@ end
 
 -- Only the end of the visible grid is eligible. Skip the local ssh command and
 -- everything before it. Do not read scrollback or attach the SSH arguments.
-function M.context(lines, command)
-    local first = math.max(1, #lines - 15)
+function M.context(lines, command, maxLines, maxBytes)
+    local first = math.max(1, #lines - (maxLines or 16) + 1)
+    local clipped = first > 1
     for i = #lines, first, -1 do
         local line = lines[i]
         if (command ~= "" and line:find(command, 1, true))
@@ -40,19 +41,22 @@ function M.context(lines, command)
     local out, bytes = {}, 0
     local keyMaterial = false
     for i = 1, #lines do
-        local s = lines[i]
+        local s = lines[i]:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("[%z\1-\8\11-\31\127]", "")
         if s:find("BEGIN .-PRIVATE KEY") then keyMaterial = true end
+        local endKey = s:find("END .-PRIVATE KEY")
         if i >= first then
-            if keyMaterial or sensitive(s) or #s > 500 or (#s > 48 and s:match("^[%w+/=]+$")) then
+            if keyMaterial or not utf8.len(s) or sensitive(s) or #s > 500 or (#s > 48 and s:match("^[%w+/=]+$")) then
                 s = t("hidden")
             end
             table.insert(out, s)
             bytes = bytes + #s + 1
-            while bytes > 4096 do bytes = bytes - #table.remove(out, 1) - 1 end
+            while bytes > (maxBytes or 4096) do
+                bytes, clipped = bytes - #table.remove(out, 1) - 1, true
+            end
         end
-        if s:find("END .-PRIVATE KEY") then keyMaterial = false end
+        if endKey then keyMaterial = false end
     end
-    return table.concat(out, "\n")
+    return table.concat(out, "\n"), clipped
 end
 
 -- The script travels on the private channel's stdin, never in ssh argv.
@@ -109,27 +113,67 @@ function M.bootstrap(marker, withContext)
     return "sh -c " .. quote((setup .. run):gsub("@TAG@", marker))
 end
 
--- Each channel owns its own redaction state. Keep draining output after the
--- display budget is exhausted so a chatty remote program can finish.
-function M.collector()
-    local out, bytes, hide, full = {}, 0, false, false
-    local function append(line)
-        if full then return end
+-- Redact every line before retention. Keep a small fixed head and a rolling
+-- tail so even late failures reach both the view and the final tool result.
+-- A clipped terminal snapshot can reuse the last sanitized head, but its
+-- missing scrollback has unknown length and is marked separately.
+local maxLines, maxBytes, markerBytes = 180, 12288, 96
+function M.collector(prefix)
+    local head = prefix and prefix.head or {}
+    local hide = prefix and prefix.hide or false
+    local tail, first, count, skipped = {}, 1, 0, 0
+    local bytes = 0
+    for _, line in ipairs(head) do bytes = bytes + #line + 1 end
+
+    local function output()
+        local out = {}
+        for _, line in ipairs(head) do table.insert(out, line) end
+        if prefix or skipped > 0 then
+            local gap = prefix and t("truncated") or ""
+            if skipped > 0 then
+                gap = gap .. (prefix and " " or "") .. t("omitted_lines", {count = tostring(skipped)})
+            end
+            table.insert(out, gap)
+        end
+        for i = 0, count - 1 do
+            table.insert(out, tail[(first + i - 1) % maxLines + 1])
+        end
+        return M.trim(table.concat(out, "\n"))
+    end
+
+    local function append(line, handlers, cx)
         local s = line:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("[%z\1-\8\11-\31\127]", "")
         if s:find("BEGIN .-PRIVATE KEY") then hide = true end
         local text = s
-        if hide or sensitive(s) or #s > 1000 or not utf8.len(s) or (#s > 48 and s:match("^[%w+/=]+$")) then
+        if hide or #s > 1000 or not utf8.len(s) or sensitive(s) or (#s > 48 and s:match("^[%w+/=]+$")) then
             text = t("hidden")
         end
         if s:find("END .-PRIVATE KEY") then hide = false end
+        -- Charge a newline per entry; the final one is never rendered.
         bytes = bytes + #text + 1
-        if bytes > 12288 or #out >= 180 then
-            text, full = t("truncated"), true
+        if not prefix and count == 0 and #head < 24 and bytes <= 2048 then
+            table.insert(head, text)
+        else
+            tail[(first + count - 1) % maxLines + 1] = text
+            count = count + 1
+            if prefix or skipped > 0 or bytes > maxBytes + 1 or #head + count > maxLines then
+                -- Reserve one line (including the translated omission count)
+                -- only after something is actually missing.
+                while bytes + markerBytes > maxBytes + 1 or #head + count + 1 > maxLines do
+                    bytes = bytes - #tail[first] - 1
+                    tail[first] = nil
+                    first = first % maxLines + 1
+                    count, skipped = count - 1, skipped + 1
+                end
+            end
         end
-        table.insert(out, text)
+        if handlers then
+            if handlers.stream then handlers.stream(output, cx)
+            else handlers.output(output(), cx) end
+        end
         return true
     end
-    return append, function() return M.trim(table.concat(out, "\n")) end
+    return append, output, function() return {head = head, hide = hide} end
 end
 
 return M

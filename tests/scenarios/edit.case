@@ -1,0 +1,23 @@
+size 1380 760 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "run"
+key Enter
+plugins expect "Edit command"
+shot approval
+click "[data-id='dock.composer.tools.copy_script']"
+click "[data-id='dock.composer.tools.edit_script']"
+plugins expect "Review changes"
+shot editing
+type "B"
+plugins expect "APPROVAL_AB"
+click "[data-id='dock.composer.bar.review_script']"
+plugins expect "Allow once"
+shot changed
+click "[data-id='dock.composer.bar.approve']"
+plugins expect "OUTPUT:"
+plugins expect "exit 0"
+plugins expect "APPROVAL_AB"
+shot done

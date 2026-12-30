@@ -1,0 +1,13 @@
+size 1360 820 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "long"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Verified log head gap tail and failure"
+plugins expect "final-error"
+plugins expect "173 lines omitted"
+shot log

@@ -1,0 +1,22 @@
+size 1380 750 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "/cwd /tmp"
+key Enter
+plugins expect "/tmp"
+click "[data-id='dock.composer.bar.enable_session']"
+plugins expect "Auto-run enabled"
+type "execute"
+key Enter
+plugins expect "Result 1 ok"
+click "[data-id='dock.composer.bar.revoke_session']"
+plugins expect "Allow all this session"
+type "interrupt"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Interrupt command"
+click "[data-id='dock.composer.bar.interrupt']"
+plugins expect "Result 2 failed"

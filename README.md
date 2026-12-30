@@ -2,98 +2,113 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Open **Ask** in a local terminal or an SSH session. Ask “What does this error mean?” or “How much space is left in this directory?” Review the proposed commands and follow their output in the chat. Your original terminal stays available.
+Select an error in a [Tern](https://stencil.so/tern) terminal and press **⌘Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. Ask opens beside your shell. You can review the proposed command, follow its output, run a check yourself and continue the conversation in the same pane.
 
-Ask is a community plugin built on [Tern](https://stencil.so/tern)’s **Carly** workflow. It uses Carly’s model setting, your local [omp](https://github.com/can1357/oh-my-pi) sign-in and Tern’s native chat UI. Each chat has its own history, command permissions and local omp process. No plugin or agent installation is needed on the SSH server.
+**Ask 6.0.0** uses Tern’s native chat UI, Carly’s model setting and your local [omp](https://github.com/can1357/oh-my-pi) sign-in. It works with local shells, SSH sessions, interactive bastions and containers. The remote host needs no agent. [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts) is optional.
 
-![Ask in a local Tern terminal, showing the question, expanded background command output, a formatted answer, and the follow-up composer.](docs/screenshots/local-command-results.png)
+![Ask in split view with a terminal on the left and a command result and follow-up on the right](docs/screenshots/local-command-results.png)
 
-*Example session with a scripted model response and real command output from a demo project.*
+*The screenshots use a demo project, scripted model replies and real local command output.*
 
-## Quick start
+## Install or upgrade
 
-1. Sign in to omp locally. In **Settings → Carly**, select a model that supports tools. Leave the model blank to use omp’s default. Each new chat reads the setting on its first question.
-2. Install the plugin on the computer running Tern.
+1. Sign in to omp on the computer running Tern. Make sure Tern can find `omp` on `PATH`. Select a tool-capable model in **Settings → Carly**, or leave it blank for omp’s default. Ask reads this setting on the first question in each new chat.
+2. Install Ask and check that it appears as **Ready**.
 
    ```sh
    tern plugin install https://github.com/codingxxm/tern-ask
    tern plugin list
    ```
 
-3. In **Settings → Plugins**, check that Ask is **Ready**. If Tern 1.0.1 shows it as Disabled even though its switch is on, click **Reload** or run `tern plugin reload tern-ask`. Tern loads plugin code only when the plugin is enabled.
-4. Focus a terminal. Use **Cmd+Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. You can also search for **Ask** in Tern’s command palette. The terminal can be busy and the prompt need not be empty.
-5. Check the mode, destination and directory before you approve a script. Choose **Allow once** or **Deny**.
-6. Command output starts collapsed. Click a running command to follow its live output, then click again to hide it. When the chat is idle, press **Esc** to return to the terminal.
+3. If needed, enable Ask in **Settings → Plugins** and run `tern plugin reload tern-ask`. Focus a terminal and use the shortcut or search for **Ask** in the command palette.
 
-![Ask command approval with the proposed shell command and options to deny, allow once, or allow all for this session.](docs/screenshots/command-approval.png)
+To upgrade, finish active jobs and end open Ask chats, including hidden ones. Then run `tern plugin install https://github.com/codingxxm/tern-ask --force`. If you still have the legacy SSH Ask plugin, remove it with `tern plugin remove ssh-ask` before installing Ask. The current action ID is `plugin.tern-ask.ask`.
 
-**Change the shortcut** in **Settings → Keyboard** by searching for **Ask**. On macOS, Ask sets up Cmd+Enter when the plugin loads by adding `plugin.tern-ask.ask` after Tern’s built-in actions in the user keymap. Existing custom bindings for that chord or for Ask take precedence. To restore the default after resetting the binding, reload the plugin.
+Change the shortcut in **Settings → Keyboard**. On macOS, Ask adds its action after Tern’s built-in ⌘Enter actions when the plugin loads. Existing custom bindings for Ask or that shortcut take precedence. Reload the plugin after resetting the binding to restore the default.
 
-**Upgrading from SSH Ask** — Ask uses the plugin ID `tern-ask`. Close any open chats from SSH Ask, remove the old plugin with `tern plugin remove ssh-ask`, then install Ask from the repository using the command above. If you customized the shortcut, bind it to the new action `plugin.tern-ask.ask`. For subsequent upgrades, close open Ask chats and add `--force` to the install command.
+## Follow a problem across commands
+
+1. **Choose what to send.** Select text before opening or resuming an idle chat. With no selection, a new chat stages up to 16 visible lines (4 KiB). **Add context** lets you choose a selection, the recent screen or the last command. **Last command** needs an idle local shell with command records. It includes the exit status and any visible output whose boundaries Ask can identify.
+2. **Preview the attachment.** The preview shows the filtered text for this turn. **Remove** or a leading `!` on your question omits both the attachment and the explicit directory for this turn. Previous messages and tool results stay in the model’s history. Review the preview for secrets that filtering may miss.
+3. **Ask a question.** Try “Why did this fail? Check the current directory before suggesting a fix.” You can write a draft while Ask checks the SSH connection. Sending stays disabled until the check finishes.
+4. **Continue in the terminal.** After a manual command finishes in the same local shell, Ask refreshes its directory and keeps your chat and draft. Manual commands invalidate pending approvals and automatic grants. A change of execution target starts a fresh model session. Earlier messages remain visible locally.
+
+The shortcut reuses the chat for that source pane. A second terminal has its own conversation, even on the same host. **Full screen** and **Split view** keep the draft and history. Use **… → New chat** to start over or **End chat** to close it.
+
+## Review commands and permissions
+
+![Ask showing the execution target, proposed command and approval controls](docs/screenshots/command-approval.png)
+
+Check the **execution mode, host, directory and script**. Choose **Allow once** or **Deny**. **Edit command → Review changes** validates the edited script and requires a new decision. **Copy** leaves the command for you to run. **Insert in terminal** fills one line without pressing Enter, only at an unchanged, empty local prompt in the same directory.
+
+| Permission | What happens |
+| --- | --- |
+| **Chat only** | Choose this mode to ask questions without giving the model a command tool. |
+| **Ask each time** | Review each script individually. This is the default for ordinary connections. |
+| **Limited auto** | Automatically run only the seven exact queries below. Extra flags, pipes and combined commands still require review. |
+| **Allow all this session** | Approve subsequent scripts for this chat. Background commands can run while another tab is active. Choose **Ask each time** to revoke the grant. |
+
+Limited auto accepts `pwd`, `date`, `id`, `whoami`, `uname`, `uname -s` and `uname -a`. Ask maps each to a fixed absolute command. This option requires a non-Windows client and either a local background shell or an identified SSH session with a successful background probe. It is unavailable for manual `/ssh` targets and foreground execution.
+
+### With SSH Hosts 0.3.0 or later
+
+In [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts), edit a profile and choose **Ask default**. Save and reconnect through SSH Hosts. Ask checks the pane and running SSH command before showing the profile name and jump route. It labels the host reported by SSH separately from a host inferred from the prompt.
+
+**Production** profiles disable both automatic grants on matched connections. A saved name helps identify a route but does not verify a server. A manual `/ssh` binding is a separate target and does not inherit the saved profile’s policy.
 
 ## Where commands run
 
-The bottom mode selector lets you switch freely while idle between **Auto** (default), **Background**, **Current terminal**, and **Chat only**. The status line shows the active execution mode, target, and detection reason.
+While idle, choose **Auto**, **Background**, **Current terminal** or **Chat only**. The status line shows the effective mode and why Ask chose it. Changing the mode, target or working directory clears automatic grants.
 
-| Effective mode | When Auto selects it |
+| Effective mode | How Auto chooses it |
 | --- | --- |
-| **Local background** | An idle local shell at a recognized prompt. Each command runs in a fresh background process in the terminal’s working directory. |
-| **Background SSH** | Direct OpenSSH or ProxyJump sessions whose background exec channel reaches the same host as the current prompt. |
-| **Current terminal** | Interactive bastions (such as JumpServer menus and secondary auth), nested SSH sessions, container shells (`docker exec -it`, `podman`, `kubectl exec -it`), or SSH sessions whose background channel is unavailable or lands on a different host. |
-| **Chat only** | The target cannot be safely verified or the foreground program is busy. The model gets no execution tool. |
+| **Local background** | An idle local shell. Each command starts a fresh process in the selected directory. |
+| **Background SSH** | A direct or jump-host connection with no evidence that the background channel leads to a different host. |
+| **Current terminal** | An interactive bastion, nested login, container shell, failed SSH probe or host mismatch. Approval sends a POSIX `sh` subshell command to the visible terminal. Avoid typing there while it runs. |
+| **Chat only** | Ask cannot determine a suitable execution target. |
 
-Ask checks the source pane’s foreground process with `tern process`, local session history (never sent to the model), prompt identity, and a lightweight read-only SSH probe when needed. On macOS and Linux it can also recognize a wrapper with one direct `ssh alias` child in the same process group. A prompt alone never selects an SSH host, and ordinary SSH aliases are never misclassified as bastions just by name.
+Ask checks foreground processes, prompt information and local shell history, and can run a read-only SSH probe. The history used for detection stays local. On macOS and Linux, Ask can also identify a wrapper with a single direct `ssh alias` child in its process group. If background SSH fails, Ask reports it. Switching to the foreground requires your choice.
 
-**Safety guardrails:**
-- Switching modes, entering Current terminal automatically, or changing targets always clears session auto-approval and requires explicit approval for the first command.
-- In **Background** mode, a background SSH failure reports an error with a hint to switch to **Current terminal** — it never silently writes to the foreground terminal.
-- In **Current terminal** mode, scripts run in a POSIX `sh` subshell with split cryptographic markers (zero remote installation), and **Interrupt command** re-verifies that the command is still running before sending `Ctrl+C`.
-
-You can type **`/ssh work`** or **`/ssh user@host`** in any locally hosted pane to bind or rebind a background SSH target (resetting session approval and model context). Use an OpenSSH config alias for custom options. Verify the target before allowing commands. A failed SSH connection never triggers local execution.
-
-## Where the agent runs
-
-![Ask uses local omp and Carly’s configured model. Approved scripts run in a local process or a private SSH channel. An unknown target allows chat only.](docs/architecture.svg)
-
-- **Tern and Carly** provide the UI and model setting. Carly’s Lua tool can open an empty chat with `await(plugins["tern-ask"].open())`. Opening it grants no permissions. Carly’s main conversation and general tools stay separate.
-- **Local omp** manages the conversation over RPC and talks to the configured model service, which may run locally or remotely. Ask disables omp’s built-in tools. In execution modes the model can propose a script through one tool, `terminal_exec`. The plugin controls the destination and approval.
-- **After approval**, the plugin checks the source terminal and any detected process identity again. It sends the script over standard input to a private process, streams output to the chat and returns a bounded result and exit status to the model. No commands are typed into the foreground shell.
+| Chat command | Effect |
+| --- | --- |
+| `/context` | Show directory controls for the current background mode. |
+| `/cwd /absolute/path` | Set a directory for background commands. SSH also accepts `~/project` and Windows accepts local drive paths. An inaccessible directory prevents execution. |
+| `/cwd -` · `/context auto` | Return to the default directory or resume automatic directory detection. SSH uses the login directory when the prompt path is ambiguous. |
+| `/ssh work` · `/ssh user@host` | Bind a locally hosted pane to a background SSH destination. This resets the model session and permissions. Use an OpenSSH alias for custom ports or options. |
 
 ### SSH connection sharing
 
-Ask runs `ssh -tt` with `ControlMaster=no`. OpenSSH can attach to a matching master through `ControlPath` or an explicit `-S` socket and open a new channel over the existing connection. OpenSSH manages the master’s lifetime. [OpenSSH connection sharing](https://man.openbsd.org/ssh_config.5#ControlMaster)
+Background SSH targets the original login host. A nested login, activated environment or privilege change in the visible shell does not carry over. Ask the model to select the project interpreter or activate the environment and run the command in one script.
 
-Without a usable socket, OpenSSH attempts an independent login with `BatchMode=yes` and strict host key checking. Key or agent authentication can work here. A password-only login usually needs an existing master. The server must allow an extra SSH session with a pseudo-terminal and provide POSIX `sh`, `stty` and `printf`.
+Ask uses `ssh -tt` with `ControlMaster=no`. A matching `ControlPath` or `-S` socket lets [OpenSSH reuse an existing connection](https://man.openbsd.org/ssh_config.5#ControlMaster). Otherwise it tries an independent login with `BatchMode=yes` and strict host key checking. Password-only hosts usually require an existing master. The server must allow another session with a pseudo-terminal and provide POSIX `sh`, `stty` and `printf`.
 
-The target is the **original login host**. Nested SSH, containers, privilege changes, aliases and activated environments are separate from the background shell. For a project task, try “Run the tests with the existing project interpreter, without installing dependencies.” The agent can invoke a runner or activate the environment and run code in the same script.
+## Follow a running task
 
-## Controls and data
+- Click a command to expand live output. Long results keep the beginning and end within 180 lines and 12 KiB. Ask counts omitted lines and flags gaps of unknown length when scrollback was lost.
+- **Hide** keeps work running. Reopen Ask from the source terminal. When Tern is in the background, a notification for approval, completion or failure can take you back to the chat. Notifications contain only status text and depend on OS permissions. When another pane is active in Tern, Ask uses an in-app message.
+- **Esc** hides an idle chat, cancels an edit, denies a pending command or stops waiting during execution. Hiding a foreground session revokes automatic execution there.
+- **Interrupt command** requests Ctrl+C or stops the private PowerShell process tree on Windows. Ask continues tracking the outcome. **Stop waiting** detaches and the command may continue. Setup and model replies have timeouts, but submitted jobs have no execution deadline. Verify the outcome before retrying after a disconnect or SSH exit 255.
 
-| Control | Effect |
-| --- | --- |
-| `!` before a question | Omit visible terminal text and the explicit directory for this turn. Prior messages or tool results can still reveal them. |
-| `/cwd /absolute/path` | Override the working directory for this chat. Remote paths can start with `~/`. Windows local paths can start with a drive letter. |
-| `/cwd -` · `/context auto` | Use the default directory or restore automatic detection. `/context` shows help. |
-| **Allow all this session** | Authorize scripts for this chat, including while another tab is active. **Ask each time** restores individual review. |
-| **Interrupt command** | Send Ctrl+C to the private terminal, or end the private PowerShell process tree on Windows. Ask keeps tracking the result. |
-| **Stop waiting** | Detach from the command. It may continue running. |
+## Model and data flow
 
-**Review the directory.** On SSH, Ask checks the current prompt on each question. An abbreviated or unrecognized path falls back to the login directory. If a selected directory is inaccessible, Ask withholds the script. Changing directories resets session approval.
+![How Ask sends questions to omp and runs approved background commands locally or over SSH](docs/architecture.svg)
 
-**Check what you share.** The first question can include up to 16 visible lines (4 KiB). Follow-ups can include the directory. Questions, selected screen text and command results may reach your model provider. Filtering common secrets is best effort. Avoid pasting credentials or approving scripts that print them.
+Each chat uses its own local omp process. Ask disables omp’s built-in tools and exposes only `terminal_exec` in execution modes. Ask rechecks the source and target before execution. Questions, filtered attachments, directory information and bounded command results may reach your configured model provider. Avoid sharing credentials or approving commands that print them.
 
-**Long commands** show elapsed time with no plugin execution deadline after submission. Setup and model replies have separate timeouts. Results are limited to 180 lines or 12 KiB. If the channel disconnects or SSH returns 255, verify the outcome before retrying.
+Carly’s Lua tool can open a separate chat with `await(plugins["tern-ask"].open())`. Carly’s own conversation and tools stay separate.
 
 ## Development
 
-Tested on macOS with Tern 1.0.1 and omp 19.8.9. Tern needs `omp` with RPC host-tool support on its PATH. Local commands use `/usr/bin/script` and POSIX `sh` on macOS and Linux, or Windows PowerShell 5.1 on Windows. SSH requires OpenSSH. Windows and Linux have simulated tests only.
+Use `tern plugin install "$PWD"` to install a checkout and `tern plugin remove tern-ask` to uninstall. The UI supports English and Simplified Chinese. Local execution uses `/usr/bin/script` and POSIX `sh` on macOS and Linux, or Windows PowerShell 5.1 on Windows.
 
-Install a checkout with `tern plugin install "$PWD"`. Uninstall with `tern plugin remove tern-ask`. The interface follows Tern’s locale, with English and Simplified Chinese catalogs.
-
-Run the offline tests from the repository root with Lua 5.4 and a POSIX shell.
+Run the offline checks with Lua 5.4 and a POSIX shell.
 
 ```sh
 for test in tests/*.lua; do lua "$test" || exit 1; done
 ```
+
+For the full suite, run `python3 tests/e2e.py` from this directory on macOS with Tern 1.0.7, graphics support and shell integration. A sibling `tern-ssh-hosts` checkout enables the two-plugin tests. The runner prints the screenshot directory.
+
+The suite uses native Tern panes in both themes, real local commands and isolated model, SSH and notification fixtures. Windows and Linux coverage is simulated.
 
 [MIT License](LICENSE) · An independent community plugin for Tern.

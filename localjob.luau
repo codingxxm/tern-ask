@@ -70,9 +70,7 @@ function M.start(cwd, script, marker, handlers)
         if h then h.error(t(key), cx) end
     end
     local function emit(line, cx)
-        if ready and handlers and not ended and append(line) then
-            handlers.output(output(), cx)
-        end
+        if ready and handlers and not ended then append(line, handlers, cx) end
     end
     local function stdout(line, cx)
         if ended or not handlers then return end

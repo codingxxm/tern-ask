@@ -85,8 +85,8 @@ function M.start(target, cwd, script, marker, handlers, ctx)
             end
             ready, payload = true, nil
             handlers.started(cx)
-        elseif append(line) then
-            handlers.output(output(), cx)
+        else
+            append(line, handlers, cx)
         end
     end
     child = tern.process.spawn(M.argv(target, marker, withContext), {

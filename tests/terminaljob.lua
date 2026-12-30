@@ -176,6 +176,17 @@ st.lines = {marker .. ":R", marker .. ":B", "start", "end", marker .. ":E:0"}
 lastTimer(150).fn(cx)
 check(evs.done and evs.done.code == 0 and evs.done.txt == "start\nend", "chunked job finishes cleanly")
 
+-- A user leaving the chat before READY must never receive delayed PTY writes.
+timers = {}
+cx, st = makeCx({})
+evs = {started = 0, outputs = {}, done = nil, err = nil}
+handlers.canWrite = function() return false end
+job = terminaljob.start(77, longScript, marker, handlers, cx)
+st.lines = {marker .. ":R"}
+lastTimer(150).fn(cx)
+check(#st.writes == 1 and evs.err ~= nil, "unfocused chat never adds delayed chunks to a terminal")
+handlers.canWrite = nil
+
 -- 5d. Detach stops polling without sending Ctrl+C.
 timers = {}
 cx, st = makeCx({marker .. ":B", "working"})
@@ -194,7 +205,7 @@ job = terminaljob.start(77, "uname", marker, handlers, cx)
 lastTimer(15000).fn(cx)
 check(evs.err and evs.err:find("空闲 Shell", 1, true) ~= nil, "startup timeout reports clear guidance")
 
--- 5f. Long output (> 180 lines) freezes truncated output even if BEGIN scrolls away.
+-- 5f. Preserve the captured head but keep tracking live and final errors.
 timers = {}
 cx, st = makeCx({})
 evs = {started = 0, outputs = {}, done = nil, err = nil}
@@ -203,11 +214,37 @@ local big = {marker .. ":B"}
 for i = 1, 250 do table.insert(big, "row-" .. i) end
 st.lines = big
 lastTimer(150).fn(cx)
-check(evs.outputs[1] and evs.outputs[1]:find("[输出已截断]", 1, true) ~= nil, "long output truncated")
--- Now BEGIN scrolls off the top of scrollback, and END:0 arrives.
-st.lines = {"row-249", "row-250", marker .. ":E:0"}
+check(evs.outputs[1]:find("[已省略 71 行]", 1, true) and evs.outputs[1]:match("row%-250$"),
+    "omission count and tail while BEGIN remains")
+table.insert(big, "row-251")
 lastTimer(150).fn(cx)
-check(evs.done and evs.done.code == 0 and evs.done.txt:find("row-1", 1, true) ~= nil
-    and evs.done.txt:find("[输出已截断]", 1, true) ~= nil, "frozen truncated output preserved after BEGIN scrolls out")
+check(evs.outputs[2]:find("[已省略 72 行]", 1, true) and evs.outputs[2]:match("row%-251$"),
+    "head and tail updated without double-counting previous polls")
+table.insert(big, "-----BEGIN PRIVATE KEY-----")
+lastTimer(150).fn(cx)
+-- Terminal's BEGIN and the start of the PEM both scroll offscreen.
+st.lines = {"piece of key", "more key material"}
+lastTimer(150).fn(cx)
+check(not evs.outputs[4]:find("key", 1, true), "partial key stays hidden after scrolling")
+st.lines = {"more key material", "-----END PRIVATE KEY-----", "late error"}
+lastTimer(150).fn(cx)
+check(evs.outputs[5]:match("late error$") and not evs.outputs[5]:find("key", 1, true),
+    "updates still arrive while BEGIN is out of scrollback")
+st.lines = {"more key material", "-----END PRIVATE KEY-----", "final error", marker .. ":E:7", "prompt"}
+lastTimer(150).fn(cx)
+check(evs.done and evs.done.code == 7 and evs.done.txt:match("^row%-1\n")
+    and evs.done.txt:find("[输出已截断]", 1, true) and evs.done.txt:match("final error$")
+    and not evs.done.txt:find("key", 1, true), "capture final error and omit prompt after END")
+
+-- 5g. Entire command completed between polls. Do not invent a head or a
+-- missing-line count for the data no longer retained in terminal scrollback.
+timers = {}
+cx, st = makeCx({})
+evs = {started = 0, outputs = {}, done = nil, err = nil}
+job = terminaljob.start(77, "seq 1 2000", marker, handlers, cx)
+st.lines = {"private fragment", "-----END PRIVATE KEY-----", "all done", marker .. ":E:0"}
+lastTimer(150).fn(cx)
+check(evs.done and evs.done.txt == "[输出已截断]\n[已隐藏]\n[已隐藏]\nall done",
+    "no unsanitized key or fabricated count when BEGIN never seen")
 
 print(count .. " terminaljob checks passed")

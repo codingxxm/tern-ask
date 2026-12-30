@@ -1,0 +1,21 @@
+# Native Tern layout and composer, without a model or a remote host.
+size 1280 720 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Full screen"
+type "draft"
+plugins expect "draft"
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "Split view"
+type " preserved"
+plugins expect "draft preserved"
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "Full screen"
+plugins expect "draft preserved"
+zoom
+plugins expect "Split view"
+zoom
+plugins expect "Full screen"
+key Escape
+ready

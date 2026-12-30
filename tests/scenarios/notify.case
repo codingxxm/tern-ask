@@ -1,0 +1,47 @@
+# tests/e2e.py supplies an offline model and deterministic notification ID.
+size 1440 840 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+type "delayed"
+window-focus off
+key Enter
+plugins expect "Allow once"
+click "[data-id='dock.composer.bar.hide']"
+wait 300
+ready
+shot pending-hidden
+notification-click plugin:tern-ask:ask-test
+window-focus on
+plugins expect "Allow once"
+shot pending
+key Control+Enter
+plugins expect "Interrupt command"
+click "[data-id='dock.composer.bar.hide']"
+wait 300
+ready
+window-focus off
+# Real time for the offline peer. Keep the source shell untouched.
+split right
+ready
+run "sleep 1" done
+notification-click plugin:tern-ask:ask-test
+window-focus on
+plugins expect "Result 1 ok"
+plugins expect "safe"
+shot completed
+type "badexit"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Interrupt command"
+window-focus off
+plugins expect "Result 2 failed"
+click "[data-id='dock.composer.bar.back']"
+wait 300
+ready
+notification-click plugin:tern-ask:ask-test
+window-focus on
+plugins expect "Result 2 failed"
+shot failed

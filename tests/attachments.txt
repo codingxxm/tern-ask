@@ -1,0 +1,26 @@
+# The fake terminal contains no user data. Never submit the draft.
+size 1280 720 1
+locale en
+ready
+run "printf sample-output" done
+plugins run plugin.tern-ask.ask
+plugins expect "Recent screen"
+type "draft-intact"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "sample-output"
+click "[data-id='dock.composer.attachments.remove']"
+plugins expect "Omit text and directory"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Last command"
+click "[data-id='dock.composer.attachments.last']"
+plugins expect "Preview"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "exit 0"
+plugins expect "draft-intact"
+key Escape
+plugins expect "Preview"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Selection"
+click "[data-id='dock.composer.attachments.screen']"
+plugins expect "Recent screen"
+plugins expect "draft-intact"

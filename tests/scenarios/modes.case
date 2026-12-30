@@ -1,0 +1,12 @@
+size 1450 850 1
+locale en
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Chat only"
+click "[data-id='dock.composer.modes.chat']"
+plugins expect "Forced chat only"
+type "!hello"
+key Enter
+plugins expect "Answer 1 in chat"

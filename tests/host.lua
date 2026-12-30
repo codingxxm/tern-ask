@@ -34,6 +34,7 @@ local tern = {
 }
 local env = setmetatable({}, {__index = _G})
 function env.require(name)
+    if name == "./remote" then return assert(loadfile("remote.luau", "t", env))() end
     if name == "./context" then return dofile("context.luau") end
     if name == "./i18n" then return assert(loadfile("i18n.luau", "t", env))() end
     assert(name == "tern")
@@ -54,11 +55,13 @@ local function listen()
 end
 listen()
 local function expect(op, ticket)
+    local item
     if op then
-        local item = assert(table.remove(sent, 1), "missing " .. op)
+        item = assert(table.remove(sent, 1), "missing " .. op)
         assert(item.op == op and item.ticket == ticket, "unexpected " .. item.op)
     end
     assert(#sent == 0, "unexpected extra input")
+    return item
 end
 
 -- Extract actions from the rendered dock, so changing a button's serial or
@@ -72,10 +75,12 @@ local function view(phase, auto, ticket, progress)
             status = phase == "approval" and "pending" or "running", command = progress.command or "uname"}
     end
     assert(message({data = {op = "view", token = "fixture", phase = phase,
+        zoomed = progress.zoomed, canFill = progress.canFill,
         mode = mode, target = target, auto = auto, ticket = ticket, rows = rows,
         reason = progress.reason, preference = progress.preference,
         options = progress.options, modeTicket = progress.modeTicket,
-        allowIdleSession = progress.allowIdleSession,
+        allowIdleSession = progress.allowIdleSession, production = progress.production,
+        restricted = progress.restricted, allowRestricted = progress.allowRestricted,
         elapsed = progress.elapsed, canInterrupt = progress.canInterrupt,
         interrupting = progress.interrupting, context = progress.context}}).ok)
     local actions, labels, nodes = {}, {}, {}
@@ -100,6 +105,24 @@ local function view(phase, auto, ticket, progress)
 end
 
 assert(not view("idle", false).enable_session)
+-- Exercise the rendered buttons, including a draft that outlives both changes.
+for _, lang in ipairs({"zh", "en"}) do
+    locale = lang
+    local split, splitText = view("idle", false, nil, {zoomed = false})
+    assert(splitText:find(catalogs[lang].ui_fullscreen, 1, true))
+    chat.key(s, {text = "草稿 ✨"})
+    split.ask_layout()
+    assert(expect("layout").value == "full")
+    local full, fullText, fullNodes = view("idle", false, nil, {zoomed = true})
+    assert(fullText:find(catalogs[lang].ui_split, 1, true))
+    assert(fullNodes.editor.text == "草稿 ✨")
+    full.ask_layout()
+    assert(expect("layout").value == "split")
+    local restored = view("idle", false, nil, {zoomed = false})
+    restored.submit()
+    assert(expect("ask").text == "草稿 ✨")
+end
+assert(not view("idle", false).ask_layout)
 locale = "en"
 local context = "Directory /tmp/项目 · /context"
 local _, englishIdle, initial = view("idle", false, "en", {context = {dir = "/tmp/项目"}})
@@ -207,8 +230,72 @@ view("idle", false, "second")
 idle.enable_session()
 expect()
 
-local one = view("approval", false, "a")
+-- Editing is a local draft, not approval. Native edit events use UTF-16.
+do
+    local copied, toast
+    function cx:copy(text) copied = text end
+    function cx:toast(level, text) toast = {level, text} end
+    local script = "echo 🌱"
+    local function pending()
+        return view("approval", false, "edit", {command = script})
+    end
+    local actions = pending()
+    actions.copy_script()
+    assert(copied == script and toast[1] == "success")
+    actions.fill_script()
+    assert(toast[1] == "warning")
+    actions.edit_script()
+    actions.approve() -- stale click before edit
+    chat.key(s, {name="enter", ctrl=true})
+    local editing, _, editNodes = pending()
+    assert(not editing.approve and not editing.approve_session and editing.review_script)
+    assert(editNodes.editor.text == script and not editNodes.editor.sendable)
+    chat.event(s, {ev="edit", id="dock.composer.revision", from=5, to=7, len=7, text="OK", cursor=7}, cx)
+    chat.key(s, {name="enter", shift=true})
+    chat.key(s, {text="pwd"})
+    local review, _, edited = pending()
+    assert(edited.editor.text == "echo OK\npwd")
+    expect()
+    review.review_script()
+    review.review_script()
+    assert(expect("revise", "edit").text == "echo OK\npwd")
+    local revised = view("approval", false, "revised", {command="echo OK\npwd"})
+    revised.edit_script()
+    chat.key(s, {text="\27"})
+    chat.key(s, {name="enter"})
+    assert(toast[1]=="warning" and s.revision)
+    chat.key(s, {name="escape"})
+    assert(not s.revision)
+    expect()
+    local fill = view("approval", false, "fill", {canFill=true,mode="local"})
+    fill.fill_script()
+    fill.approve()
+    expect("fill", "fill")
+end
+
+do
+    local limited = view("idle", false, "limited", {allowRestricted=true})
+    assert(limited.enable_restricted and limited.enable_session)
+    limited.enable_restricted()
+    expect("enable_restricted","limited")
+    local active = view("idle", false, nil, {allowRestricted=true,restricted=true})
+    assert(active.revoke_session and not active.enable_session and not active.enable_restricted)
+    active.revoke_session()
+    expect("revoke_session")
+    local prod = view("idle",false,"prod",{production=true,allowRestricted=true})
+    assert(not prod.enable_session and not prod.enable_restricted)
+    limited.enable_restricted()
+    expect()
+    local approve = view("approval",false,"prod-call",{production=true,allowRestricted=true})
+    assert(not approve.approve_session and approve.approve and approve.deny)
+    assert(not view("idle",false,"terminal",{mode="terminal",allowRestricted=true}).enable_restricted)
+end
+
+local one = view("approval", false, "a", {zoomed = false})
 assert(one.approve_session and one.approve and one.deny and not one.enable_session)
+one.ask_layout()
+assert(expect("layout").value == "full")
+one = view("approval", false, "a", {zoomed = true})
 chat.key(s, {name = "enter"})
 expect()
 one.approve()
@@ -222,7 +309,9 @@ expect()
 two.approve_session()
 two.approve_session()
 expect("approve_session", "b")
-local running = view("running", true, "b")
+local running = view("running", true, "b", {zoomed = true})
+running.ask_layout()
+assert(expect("layout").value == "split")
 enabled.revoke_session()
 expect()
 running.revoke_session()
@@ -382,4 +471,4 @@ termRun.interrupt()
 expect("interrupt", "t-run")
 chat.unmount(s2)
 
-print("Ask modes, targets, command previews, output folding, approvals, timers, interrupts and stale input checks passed")
+print("Ask layout, modes, targets, command previews, output folding, approvals, timers, interrupts and stale input checks passed")

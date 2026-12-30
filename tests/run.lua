@@ -1,6 +1,8 @@
 dofile("tests/catalog.lua")
 -- Run with Lua 5.4 from the package root. No network or real Tern session.
 local remote = dofile("remote.luau")
+package.loaded["./remote"] = remote
+package.loaded["./attachments"] = dofile("attachments.luau")
 local count = 0
 local function eq(got, expected)
     count = count + 1
@@ -41,8 +43,9 @@ append("hello");append("Authorization: test");append("-----BEGIN OPENSSH PRIVATE
 append("partial");append("-----END OPENSSH PRIVATE KEY-----");append("\27[31mOK\27[0m")
 eq(output(),"hello\n[已隐藏]\n[已隐藏]\n[已隐藏]\n[已隐藏]\nOK")
 for i=1,250 do append("out") end
-eq(output():find("[输出已截断]",1,true)~=nil,true)
-eq(append("extra"),nil)
+eq(output():find("[已省略 77 行]",1,true)~=nil,true)
+append("extra")
+eq(output():sub(-5),"extra")
 
 -- Minimal host, window and RPC doubles for the session/approval boundary.
 local calls, hooks, events = {}, {}, {}
@@ -112,7 +115,7 @@ end
 function cx.hosts:list() return {{kind="local",panes={42}}} end
 local localLaunch
 local localjob={start=function(cwd,script,_,handlers)
-    localLaunch={cwd=cwd,script=script}
+    localLaunch={cwd=cwd,script=script,handlers=handlers}
     assert(handlers.valid(cx))
     return {detach=function() end}
 end}
@@ -123,6 +126,21 @@ end},{__index=_G})))()
 function cx.settings:get(key) eq(key,"carly.model");return preference end
 function cx.session:focused() return focus end
 function cx.session:pane(id) if id==42 then return pane else return chat end end
+local zoomed = false
+function cx.session:tab_of(id)
+    if id==42 or (id==90 and chat) then return 8 end
+end
+function cx.session:layout(tab)
+    if tab==8 then
+        return {tab=tab, focus=focus, zoomed=zoomed, floats={},
+            root=chat and {split="right", {pane=42}, {pane=90}} or {pane=42}}
+    end
+end
+function cx:command(id)
+    eq(id,"zoom")
+    zoomed = not zoomed
+    hooks.zoom_changed({tab=8,zoomed=zoomed},cx)
+end
 local buffer, scrollbackBuffer
 function cx.session:read(id,opts)
     eq(id,42)
@@ -132,12 +150,27 @@ function cx.session:read(id,opts)
     return {lines=buffer or {"test$ ssh fixture","used 73%",prompt}}
 end
 function cx:new_block(kind,args,how)
-    eq(how,"over");eq(kind,"tern-ask.chat")
+    eq(how,"beside");eq(kind,"tern-ask.chat")
     chat={kind="plugin"};focus=90;return focus
 end
 function cx:run(id,text) table.insert(sent,{id,text}) end
-function cx:toast(level, text) eq(level, "warning") end
-function cx.layout:close(id)eq(id,90);focus=42;chat=nil end
+local inactive, posted, toast
+function cx:notify(opts)
+    if not inactive then return false end
+    posted = opts
+    return true
+end
+function cx:remove_notification(id)
+    eq(id, posted.id)
+    posted = nil
+end
+function cx:toast(level, text, sub)
+    if sub then toast = {level, text, sub} else eq(level, "warning") end
+end
+function cx.layout:focus(id) focus=id end
+function cx.layout:park(id) eq(id,90);chat.parked=true;return true end
+function cx.layout:unpark(id) eq(id,90);chat.parked=false;return true end
+function cx.layout:close(id)eq(id,90);focus=42;chat=nil;zoomed=false end
 function cx.hosts:send(host,d)
     eq(host,"local")
     return {next=function(_,f)
@@ -151,6 +184,7 @@ end
 local env = setmetatable({require=function(m)
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./detect"]=detect,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob,["./terminaljob"]=terminaljob})[m])
 end},{__index=_G})
+package.loaded["./sshhosts"] = assert(loadfile("sshhosts.luau", "t", env))()
 assert(loadfile("window.luau","t",env))()
 hooks.window_start(cx)
 eq(calls.question,nil)
@@ -198,8 +232,26 @@ eq(startedWith,preference);eq(request.screen,nil);eq(#jobs,0)
 event("close")
 preference=nil
 prompt="test$ curl https://example.com"
+zoomed=true -- simulate a tab retaining its zoom when a split opens
 calls.ask.run(cx)
-eq(view.mode,"ssh");eq(#sent,0);event("close")
+eq(view.mode,"ssh");eq(#sent,0)
+-- A layout request names the desired state. Late clicks cannot zoom the
+-- terminal or undo a previous click, and native zoom updates the same view.
+eq(zoomed,false);eq(view.zoomed,false)
+focus=42
+event("layout",nil,nil,"full")
+eq(zoomed,false);eq(focus,42)
+focus=90
+event("layout",nil,nil,"full")
+eq(zoomed,true);eq(view.zoomed,true)
+event("layout",nil,nil,"full")
+eq(zoomed,true)
+event("layout",nil,nil,"split")
+eq(zoomed,false);eq(view.zoomed,false)
+cx:command("zoom")
+eq(view.zoomed,true)
+event("close")
+eq(focus,42)
 local function question(q, ps1)
     prompt=ps1 or "dev@fixture$";pane.running.ms=1000
     calls.ask.run(cx)
@@ -242,9 +294,15 @@ events.tool("t2","uname -s",cx)
 local runningKey = assert(view.rows[#view.rows].key)
 eq(runningKey == deniedKey, false)
 local ticket=view.ticket
+-- Resizing never grants, drops or replaces pending approval.
+eq(view.zoomed,false)
+event("layout",nil,nil,"full")
+eq(view.zoomed,true);eq(view.phase,"approval");eq(view.ticket,ticket);eq(#jobs,0)
 event("approve",nil,ticket)
 event("approve",nil,ticket)
 eq(#jobs,1);eq(view.phase,"running")
+event("layout",nil,nil,"split")
+eq(view.zoomed,false);eq(view.phase,"running");eq(view.ticket,ticket)
 event("interrupt",nil,ticket)
 eq(#proc.writes,0)
 ready("uname -s")
@@ -264,6 +322,13 @@ eq(client.out[2],"exit 0\nrunning\nLinux");eq(client.out[3],false)
 event("interrupt",nil,ticket);eq(#proc.writes,1)
 events.done(cx);event("close")
 eq(focus,42);eq(client.stopped,true)
+
+-- Fallback parsing of the typed SSH command never qualifies for limited auto.
+calls.ask.run(cx)
+eq(view.allowRestricted,false)
+event("enable_restricted",nil,view.ticket)
+eq(view.restricted,false)
+event("close")
 
 -- One session grant can cover many separate private channels.
 question("! private")
@@ -347,7 +412,10 @@ for _,change in ipairs({"focus","reconnect","exit","different"}) do
     elseif change=="different" then pane.running.line="ssh other"
     else hooks.command_finished({pane=42},cx) end
     event("approve",nil,old)
-    eq(#jobs,count);eq(view.phase,"lost")
+    eq(#jobs,count)
+    if change=="exit" then
+        eq(view.checking,true);eq(view.phase,"idle");eq(view.ticket,nil)
+    else eq(view.phase,"lost") end
     pane.running.line="ssh fixture"
     event("close")
 end
@@ -458,6 +526,51 @@ eq(request.context.dir,"/updated")
 events.done(cx)
 eq(#sent,0);event("close")
 
+-- Notifications use only localized fixed text. The click must find the
+-- original parked conversation without authorizing or repeating the job.
+do
+    inactive = true
+    question("PRIVATE QUESTION")
+    event("hide")
+    eq(chat.parked,true);eq(focus,42)
+    local before = #jobs
+    events.tool("private","printf PRIVATE",cx)
+    eq(view.phase,"approval");eq(#jobs,before)
+    eq(posted.pane,42);eq(posted.title,"Ask");eq(posted.body,"有命令等待审批。")
+    local id = posted.id
+    hooks.notification_action({id="wrong"},cx)
+    eq(focus,42);eq(chat.parked,true)
+    hooks.notification_action({id=id},cx)
+    eq(focus,90);eq(chat.parked,false);eq(posted,nil);eq(#jobs,before)
+    event("approve",nil,view.ticket)
+    ready("printf PRIVATE")
+    event("hide")
+    eq(view.phase,"running");eq(chat.parked,true);eq(focus,42)
+    finish(0,"PRIVATE OUTPUT")
+    events.done(cx)
+    eq(posted.id,id);eq(posted.body,"回复已就绪。")
+    hooks.notification_action({id=id},cx)
+    eq(view.phase,"idle");eq(focus,90);eq(#jobs,before+1)
+    inactive = false
+    event("ask","next")
+    events.tool("private2","false",cx);event("approve",nil,view.ticket)
+    ready("false")
+    event("hide");finish(1,"PRIVATE");events.done(cx)
+    eq(posted,nil);eq(toast[1],"error");eq(toast[2],"Ask · 请求或命令执行失败。")
+    calls.ask.run(cx)
+    eq(focus,90);eq(chat.parked,false)
+    inactive = true
+    event("ask","cancel")
+    event("cancel");eq(posted,nil)
+    event("ask","error")
+    events.error("PRIVATE FAILURE",cx)
+    eq(posted.body,"请求或命令执行失败。")
+    event("close");eq(posted,nil)
+    hooks.notification_action({id=id},cx)
+    eq(focus,42);eq(chat,nil)
+    inactive = false
+end
+
 pane.running.line="ssh fixture && echo test"
 question()
 eq(request.mode,"chat");eq(view.ticket,nil);eq(view.target,"")
@@ -473,10 +586,54 @@ pane.running={line="unknown helper",ms=1000}
 calls.ask.run(cx);eq(view.mode,"chat")
 event("ask","/ssh -F");eq(view.mode,"chat")
 event("ask","/ssh fixture");eq(view.mode,"ssh");eq(view.auto,false)
+eq(view.allowRestricted,false)
+event("enable_restricted",nil,view.ticket)
+eq(view.restricted,false)
 event("ask","!pwd");eq(request.mode,"ssh");eq(request.screen,nil)
 events.tool("manual","pwd",cx);eq(view.phase,"approval")
 event("deny",nil,view.ticket);event("close")
 pane={kind="terminal",program="/bin/zsh",at_prompt=true,busy=false,cwd="/tmp/work space"}
+-- Preview, remove, refresh and send use one snapshot per question. A stale
+-- reply must never disclose newly selected terminal content.
+do
+    local selected = {pane=42,kind="terminal",text="sample\npassword: hidden"}
+    function cx.session:selection(id) eq(id,42); return selected end
+    local before = request
+    calls.ask.run(cx)
+    eq(request,before)
+    eq(view.attachment.kind,"selection")
+    eq(view.attachment.text,"sample\n[已隐藏]")
+    selected.text="changed later"
+    event("ask","question")
+    eq(request.screen,"sample\n[已隐藏]");eq(request.screenSource,"selection")
+    events.done(cx)
+    eq(view.attachment,nil)
+    event("attachment",nil,view.modeTicket,"selection")
+    eq(view.attachment.text,"changed later")
+    event("attachment",nil,view.modeTicket,"none")
+    event("ask","omit")
+    eq(request.screen,nil);eq(request.context.dir,nil)
+    events.done(cx)
+    buffer={"latest","Authorization: hidden"}
+    event("attachment",nil,view.modeTicket,"screen")
+    eq(view.attachment.text,"latest\n[已隐藏]")
+    buffer={"not requested"}
+    event("ask","follow up")
+    eq(request.screen,"latest\n[已隐藏]")
+    events.done(cx)
+    event("attachment",nil,view.modeTicket,"selection")
+    event("ask","!private")
+    eq(request.screen,nil);eq(request.context.dir,nil)
+    events.done(cx)
+    local staleRev=view.attachRev
+    event("attachment",nil,view.modeTicket,"selection")
+    receive({op="ask",text="stale",attachRev=staleRev},nil,cx)
+    eq(request.screen,nil);eq(request.context.dir,nil)
+    events.done(cx)
+    event("close")
+    cx.session.selection=nil
+    buffer=nil
+end
 prompt="(venv) user@host:/remote$ unfinished command"
 calls.ask.run(cx)
 eq(view.mode,"local");eq(view.context.dir,pane.cwd);eq(view.target,"macOS")
@@ -494,6 +651,126 @@ event("approve",nil,view.ticket);eq(view.phase,"lost");eq(localLaunch,nil)
 event("close")
 calls.ask.run(cx);eq(view.mode,"chat");eq(view.ticket,nil)
 event("close");eq(#sent,0)
+
+-- A proposed edit replaces the command only after validation. Its new
+-- approval ticket must never accept stale decisions or run when saved.
+do
+    pane.busy=false
+    prompt="dev %"
+    function cx.layout:focus(id) focus=id end
+    local function pending(cmd)
+        calls.ask.run(cx)
+        event("ask","test")
+        events.tool("local-approval",cmd,cx)
+        eq(view.phase,"approval")
+        return view.ticket
+    end
+    local old = pending("pwd")
+    eq(view.rows[#view.rows].target,"macOS")
+    eq(view.rows[#view.rows].dir,pane.cwd)
+    eq(view.canFill,true)
+    event("revise","bad\27",old)
+    eq(view.rows[#view.rows].command,"pwd")
+    eq(view.ticket==old,false)
+    old=view.ticket
+    event("revise","printf ok\r\npwd",old)
+    eq(view.canFill,false)
+    eq(view.rows[#view.rows].edited,true)
+    eq(view.rows[#view.rows].command,"printf ok\npwd")
+    event("approve_session",nil,old)
+    eq(view.auto,false);eq(localLaunch,nil)
+    event("approve",nil,view.ticket)
+    eq(localLaunch.script,"printf ok\npwd")
+    event("close");localLaunch=nil
+
+    for _,cmd in ipairs({"pwd\n", "echo\tx"}) do
+        local ticket = pending(cmd)
+        eq(view.canFill,false)
+        event("fill",nil,ticket)
+        eq(#sent,0)
+        event("close")
+    end
+    prompt="dev % unfinished"
+    pending("pwd");eq(view.canFill,false)
+    event("close")
+    prompt="dev %"
+    local ticket=pending("pwd")
+    prompt="dev % partial"
+    event("fill",nil,ticket)
+    eq(#sent,0);eq(view.ticket==ticket,false)
+    event("close")
+    prompt="dev %"
+    ticket=pending("pwd")
+    event("fill",nil,ticket)
+    eq(#sent,1);eq(sent[1][1],42);eq(sent[1][2],"pwd")
+    eq(focus,42);eq(view.phase,"working");eq(localLaunch,nil)
+    eq(view.rows[#view.rows].filled,true);eq(client.out[3],true)
+    events.tool("blocked","pwd",cx)
+    eq(#sent,1);eq(localLaunch,nil)
+    events.done(cx);event("close")
+    sent={}
+end
+
+-- Automatic diagnostics use a fixed executable and arguments. Neither a
+-- script prefix nor whitespace, extra arguments or a pipe may match.
+do
+    pane.busy=false
+    calls.ask.run(cx)
+    eq(view.allowRestricted,true)
+    event("enable_restricted",nil,"stale")
+    eq(view.restricted,false)
+    local grant = view.ticket
+    event("enable_restricted",nil,grant)
+    eq(view.restricted,true);eq(view.auto,false)
+    event("enable_session",nil,grant)
+    eq(view.auto,false)
+    event("ask","diagnose")
+    for input, fixed in pairs({pwd="/bin/pwd", date="/bin/date", id="/usr/bin/id",
+        whoami="/usr/bin/whoami", uname="/usr/bin/uname",
+        ["uname -a"]="/usr/bin/uname -a", ["uname -s"]="/usr/bin/uname -s"}) do
+        events.tool("limited", input, cx)
+        eq(view.phase,"running");eq(view.rows[#view.rows].command,fixed)
+        eq(localLaunch.script,fixed)
+        localLaunch.handlers.done("ok",0,cx)
+        localLaunch=nil
+    end
+    for _, text in ipairs({"pwd; id", "pwd\n", "pwd\nid", "pwd ", "pwd\t", "pwd >file",
+            " pwd", "uname -x", "uname -a && id", "pwd | cat", "id $(uname)", "date -s now",
+            "id #pwd", "PWD", "/bin/pwd", "id -u", "ls"}) do
+        events.tool("check",text,cx)
+        eq(view.phase,"approval");eq(localLaunch,nil)
+        event("deny",nil,view.ticket)
+        eq(view.restricted,true)
+    end
+    events.tool("check","printf ok",cx)
+    event("approve",nil,view.ticket)
+    eq(localLaunch.script,"printf ok");eq(view.restricted,true)
+    localLaunch.handlers.done("ok",0,cx);localLaunch=nil
+    events.tool("fail","id",cx)
+    localLaunch.handlers.done("failed",1,cx);localLaunch=nil
+    eq(view.restricted,false)
+    events.done(cx)
+    event("enable_restricted",nil,view.ticket)
+    eq(view.restricted,true)
+    event("ask","/cwd /tmp")
+    eq(view.restricted,false)
+    event("enable_restricted",nil,view.ticket)
+    event("mode",nil,view.modeTicket,"terminal")
+    eq(view.restricted,false);eq(view.allowRestricted,false)
+    event("mode",nil,view.modeTicket,"background")
+    eq(view.allowRestricted,true);eq(view.restricted,false)
+    event("enable_restricted",nil,view.ticket)
+    hooks.command_started({pane=42},cx)
+    eq(view.restricted,false)
+    event("close")
+    mock.runtime.os = "windows"
+    calls.ask.run(cx)
+    eq(view.allowRestricted,false)
+    event("enable_restricted",nil,view.ticket)
+    eq(view.restricted,false)
+    event("close")
+    mock.runtime.os = "macos"
+end
 
 -- A new tab from cx.hosts:terminal carries kind=agent even for ordinary
 -- OpenSSH. Verify the real foreground and keep the generated SSH config.
@@ -526,6 +803,72 @@ event("approve",nil,view.ticket)
 eq(view.phase,"running")
 eq(table.concat(proc.argv,"\0"):find("-F\0"..profilePath.."\0",1,true)~=nil,true)
 event("close")
+
+-- Only a verified SSH background destination receives automatic diagnostics.
+prompt="user@fixture$"
+calls.ask.run(cx)
+eq(view.allowRestricted,true)
+event("enable_restricted",nil,view.ticket)
+eq(view.restricted,true)
+event("ask","diagnose")
+events.tool("remote-limited","uname -s",cx)
+ready("/usr/bin/uname -s");finish(0,"Linux")
+events.tool("remote-review","uname -s | cat",cx)
+eq(view.phase,"approval")
+event("deny",nil,view.ticket)
+events.tool("remote-cancel","pwd",cx)
+eq(view.phase,"running")
+event("revoke_session")
+proc.opts.stdout(proc.ready,cx)
+eq(#proc.writes,0);eq(view.restricted,false)
+event("close")
+
+-- Per-pane preferences never confer a blanket grant. Manual SSH switches
+-- targets, while returning to the original pane restores its warning.
+do
+    local dir="/tmp/fixture/tern-ssh-hosts/"
+    local h={version=1,pane=42,alias="tern-ssh-srv",route={"Gateway","App"},
+        config="ssh-connect-"..string.rep("a",64)..".config",policy="ask",production=true}
+    local plugin,fs,decode,run=mock.plugin,mock.fs,mock.json.decode,mock.process.run
+    mock.plugin={data="/tmp/fixture/tern-ask"}
+    mock.fs={read=function() return "hint" end}
+    mock.json.decode=function(raw)
+        if raw=="hint" then return h end
+        return {pane=42,child={pid=273},group=273,foreground={
+            pid=273,name="ssh",argv={"ssh","-F",dir..h.config,h.alias}}}
+    end
+    buffer={prompt}
+    calls.ask.run(cx)
+    eq(view.route,"Gateway → App");eq(view.production,true);eq(view.probed,"fixture")
+    eq(view.mode,"ssh");eq(view.reason,"reason_ssh_managed_jump");eq(view.auto,false)
+    eq(view.ticket,nil);eq(view.allowIdleSession,false);eq(view.allowRestricted,false)
+    event("ask","production")
+    events.tool("prod","pwd",cx)
+    eq(view.phase,"approval")
+    event("approve_session",nil,view.ticket)
+    eq(view.phase,"approval");eq(view.auto,false)
+    event("deny",nil,view.ticket)
+    events.done(cx)
+    event("ask","/ssh elsewhere")
+    eq(view.route,nil);eq(view.production,false);eq(view.probed,nil)
+    event("mode",nil,view.modeTicket,"terminal")
+    eq(view.production,true);eq(view.inferred,true);eq(view.route,"Gateway → App")
+    event("close")
+    h.production,h.policy=false,"restricted"
+    calls.ask.run(cx)
+    eq(view.mode,"ssh");eq(view.auto,false);eq(view.production,false);eq(view.restricted,true)
+    event("close")
+    h.policy="chat"
+    mock.process.run=function(argv,opts,cb)
+        eq(argv[1],"tern") -- no automatic SSH probe in chat-only mode
+        run(argv,opts,cb)
+    end
+    calls.ask.run(cx)
+    eq(view.mode,"chat");eq(view.preference,"chat");eq(view.auto,false);eq(view.probed,nil)
+    event("close")
+    mock.plugin,mock.fs,mock.json.decode,mock.process.run=plugin,fs,decode,run
+    buffer=nil
+end
 
 -- Interactive bastion (JumpServer) auto-routes to Current terminal, never leaks
 -- scrollback history to the model, requires explicit first approval, runs with
@@ -767,6 +1110,14 @@ do
     assert(client.out[2]:find("OK",1,true)~=nil)
     pane.program = "zsh"
     pane.busy = false
+    events.done(cx)
+    event("enable_session",nil,view.ticket);eq(view.auto,true)
+    event("ask","next")
+    event("hide");eq(view.auto,false)
+    events.tool("hidden","echo HIDDEN",cx)
+    eq(view.phase,"approval");eq(#sent,sentBefore+1)
+    calls.ask.run(cx);eq(focus,90)
+    event("deny",nil,view.ticket)
     events.done(cx)
     event("close")
     sent = {}

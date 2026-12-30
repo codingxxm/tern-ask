@@ -1,0 +1,25 @@
+size 1330 810 1
+locale en
+ready
+run "printf sample-output" done
+plugins run plugin.tern-ask.ask
+plugins expect "Local background"
+plugins expect "Recent screen"
+type "inspect"
+key Enter
+plugins expect "Attached screen sample=True dir=True"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Last command"
+click "[data-id='dock.composer.attachments.last']"
+plugins expect "Preview"
+type "inspect"
+key Enter
+plugins expect "Attached last sample=True dir=True"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Selection"
+click "[data-id='dock.composer.attachments.screen']"
+plugins expect "Recent screen"
+type "!inspect"
+key Enter
+plugins expect "Attached none sample=False dir=False"
+shot privacy

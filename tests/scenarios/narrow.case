@@ -1,0 +1,18 @@
+size 990 550 1
+locale zh-CN
+ready
+plugins run plugin.tern-ask.ask
+plugins expect "本地后台执行"
+type "run"
+key Enter
+plugins expect "编辑命令"
+shot zh
+click "[data-id='dock.composer.tools.edit_script']"
+plugins expect "查看修改"
+type "变更"
+key Enter
+plugins expect "允许一次"
+shot revised
+click "[data-id='dock.composer.bar.approve']"
+plugins expect "OUTPUT:"
+plugins expect "exit 0"
