@@ -1,0 +1,23 @@
+# Parse levels independently of field order. Avoid treating /error as a severity.
+size 1400 800 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "printf '%s\\n' '{\"error\":null,\"level\":\"info\"}' '{\"level\":\"info\",\"error\":null}' 'GET /error HTTP/1.1 200' '[错误] 数据库连接异常' 'ERROR: password authentication failed for user demo' > stream.log && clear" done
+run "tail -f stream.log"
+wait 400
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch"
+key Enter
+plugins expect "观察中"
+type "/watch summary"
+key Enter
+plugins expect "ERROR 2"
+plugins expect "INFO 2"
+plugins expect "ERROR [已隐藏]"
+shot classify
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished

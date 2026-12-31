@@ -67,6 +67,7 @@ local mock = {
     sha256=function()clock=clock+1;return string.format("%016x",clock) end,
     now=function()return clock end,
     command=function(c) calls[c.id]=c end,
+    route={open=function(f) hooks.openFile=f end},
     on=function(k,f) hooks[k]=f end,
     timer=function(ms,f)
         local t={f=f,cancel=function(self) self.off=true end}
@@ -188,6 +189,7 @@ local env = setmetatable({require=function(m)
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./detect"]=detect,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob,["./terminaljob"]=terminaljob})[m])
 end},{__index=_G})
 package.loaded["./panes"] = assert(loadfile("panes.luau", "t", env))()
+package.loaded["./documents"] = dofile("documents.luau")
 package.loaded["./sources"] = assert(loadfile("sources.luau", "t", env))()
 package.loaded["./journal"] = assert(loadfile("journal.luau","t",env))()
 package.loaded["./terminalstate"] = assert(loadfile("terminalstate.luau", "t", env))()
@@ -629,6 +631,36 @@ do
     buffer=nil
 end
 
+-- Only a local drop on the active chat can introduce an attachment.
+do
+    calls.ask.run(cx)
+    local old=mock.fs
+    mock.fs={read=function(path,limit)
+        eq(path,"/logs/a.yml");eq(limit,262144)
+        return "password: |\n   must-hide\nport: 1234"
+    end}
+    local drop={origin="drop",path="/logs/a.yml",host="remote"}
+    eq(hooks.openFile(drop,cx),nil)
+    drop.host="local";drop.origin="cli"
+    eq(hooks.openFile(drop,cx),nil)
+    drop.origin="drop"
+    eq(hooks.openFile(drop,cx).handled,true)
+    timers[0].f(cx)
+    eq(view.attachment.kind,"files")
+    local text=view.attachment.text
+    eq(text:find("must%-hide"),nil)
+    cx.session.selection=function() return {pane=42,kind="terminal",text="should not replace"} end
+    focus=42
+    calls.ask.run(cx)
+    eq(view.attachment.text,text)
+    event("ask","read the file")
+    eq(request.screen,text);eq(request.mode,"chat");eq(request.context,nil)
+    events.done(cx)
+    cx.session.selection=nil
+    mock.fs=old
+    event("close")
+end
+
 -- Preview, remove, refresh and send use one snapshot per question. A stale
 -- reply must never disclose newly selected terminal content.
 do
@@ -691,6 +723,13 @@ do
         eq(request.screen,nil);eq(request.context.dir,nil)
         events.done(cx)
     end
+    cx.session.selection=function() return {pane=42,kind="terminal",text="only this"} end
+    event("attachment",nil,view.modeTicket,"selection")
+    event("ask","manual selection")
+    eq(request.screen,"only this");eq(request.context.dir,nil)
+    events.done(cx)
+    eq(view.attachment.kind,"off")
+    cx.session.selection=nil
     event("attachment",nil,view.modeTicket,"live")
     event("ask","!private again")
     eq(request.screen,nil);eq(request.context.dir,nil)
@@ -1076,6 +1115,25 @@ do
     events.done(cx)
     eq(view.phase,"idle");eq(view.allowIdleSession,true)
 
+    -- After a visible bastion transition, isolate the new host even when
+    -- the last line is output rather than a prompt.
+    buffer={prompt.." exit","Connection to A closed.","Opt> 2","bob@node-b:~$ tail -f app.log","NEW-INFO-B"}
+    scrollbackBuffer=buffer
+    event("ask","new host?")
+    eq(view.target,"node-b");eq(view.auto,false);eq(request.mode,"chat");eq(session.stopped,true)
+    eq(request.screen,"bob@node-b:~$ tail -f app.log\nNEW-INFO-B")
+    eq(view.rows[#view.rows].receipt.source,"node-b · 窗格 #42")
+    events.done(cx)
+    buffer={"bob@node-b:~$ exit","Connection to B closed.","Opt> 1","sensitive menu text"}
+    scrollbackBuffer=buffer
+    event("ask","where?")
+    eq(request.screen,nil);eq(request.mode,"chat")
+    events.done(cx)
+    buffer={prompt};scrollbackBuffer=buffer
+    event("ask","returned")
+    eq(view.target,"vm-10-0-0-12")
+    events.done(cx)
+
     -- Forced background mode on failing SSH NEVER falls back to foreground terminal.
     local sentBefore = #sent
     event("mode",nil,view.modeTicket,"background")
@@ -1412,7 +1470,29 @@ do
     eq(view.mode,"local"); eq(view.auto,false)
     event("close")
 
+    calls.ask.run(cx)
+    branch()
+    event("ask","/ssh fixture-b")
+    event("ask","check after changing destination")
+    eq(request.previousChat,nil)
+    events.done(cx)
+    event("close")
+
     -- The temporary local viewer must not re-enable tools in a chat-only branch.
+    pane={kind="terminal",program="zsh",at_prompt=false,busy=true,cwd="/fixture",
+        running={line="tail -f stream.log",ms=4000}}
+    buffer={"ERROR"}
+    calls.ask.run(cx)
+    branch()
+    idle()
+    hooks.command_finished({pane=42,line="tail -f stream.log",status=130},cx)
+    timers[60].f(cx)
+    event("ask","check after finishing tail")
+    eq(request.mode,"chat"); eq(#request.previousChat,1)
+    eq(view.rows[#view.rows].receipt.historyTurns,1)
+    events.done(cx)
+    event("close")
+
     pane={kind="terminal",program="zsh",at_prompt=false,busy=true,cwd="/fixture",
         running={line="tail -f stream.log",ms=4000}}
     buffer={"ERROR"}

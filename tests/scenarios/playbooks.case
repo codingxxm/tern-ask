@@ -1,0 +1,47 @@
+# A template is a reviewed question. It cannot run under a prior session grant.
+size 1380 830 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.enable_session']"
+plugins expect "Auto-run enabled"
+type "draft-kept"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Troubleshooting templates"
+click "[data-id='dock.composer.chats.history_templates']"
+plugins expect "Apollo startup failure"
+click "[data-id='main.plan1.choose_1']"
+plugins expect "Verify the effective Spring profile"
+plugins expect "macOS"
+shot preview
+click "[data-id='dock.history.preview.use']"
+plugins expect "Allow once"
+plugins expect "printf checklist-ok"
+key Control+Enter
+plugins expect "Result 1 ok"
+plugins expect "draft-kept"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Troubleshooting templates"
+click "[data-id='dock.composer.chats.history_templates']"
+plugins expect "Extract checks"
+click "[data-id='dock.history.plans.derive']"
+plugins expect "Checks from this chat"
+click "[data-id='dock.history.edit.store']"
+plugins expect "Saved on this device"
+click "[data-id='dock.history.preview.edit']"
+plugins expect "Checks from this chat"
+type " again"
+click "[data-id='dock.history.edit.store']"
+plugins expect "Saved on this device"
+plugins expect "verify recovery again"
+click "[data-id='dock.history.preview.templates']"
+plugins expect "Checks from this chat"
+click "[data-id='main.plan4.choose_4']"
+plugins expect "verify recovery again"
+click "[data-id='dock.history.preview.remove']"
+plugins expect "Delete this local template?"
+click "[data-id='dock.history.confirm.confirm']"
+plugins expect "Template deleted"
+key Escape
+plugins expect "draft-kept"

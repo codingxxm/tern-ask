@@ -1,0 +1,24 @@
+size 1340 810 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type @local-one@
+key Enter
+plugins expect "one.yml"
+plugins expect "port: 80"
+type "/range 1 2-3"
+key Enter
+plugins expect "2–3 / 3"
+type @local-two@
+key Enter
+plugins expect "Compare ranges"
+click "[data-id='main.documents.doc_diff']"
+plugins expect "Show both"
+plugins expect "+ 1  port: 81"
+shot changes
+type "explain changes"
+key Enter
+plugins expect "Received safe comparison only"
+plugins expect "Recent screen"
+shot restored

@@ -1,0 +1,24 @@
+size 1420 830 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "queued job"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Ask progress now"
+type "is it slow"
+click "[data-id='dock.composer.follow.progress']"
+plugins expect "Live check without tools"
+type "after task"
+key Enter
+plugins expect "Withdraw & edit"
+shot queued
+click "[data-id='dock.composer.follow.unqueue']"
+plugins expect "Ask progress now"
+key Enter
+plugins expect "Withdraw & edit"
+plugins expect "Result 1 ok"
+plugins expect "Follow-up arrived after completion"
+shot complete

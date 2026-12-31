@@ -24,6 +24,15 @@ local function valid(s, cx, proof)
         if not p or old.program ~= p.program or old.kind ~= p.kind or old.line ~= p.line
             or p.ms < old.ms or old.cwd ~= p.cwd or old.last ~= p.last
             or old.status ~= p.status or old.took ~= p.took then return false end
+        local part = proof.parts and proof.parts[p.id]
+        if part and (part.identity or p.line~="" or p.kind=="agent") then
+            -- The same SSH process may move to a different inner host.
+            -- Recheck identity only, never replace the approved snapshot.
+            local data=cx.session:read(p.id,{scrollback=false,lines=60,max_chars=8000})
+            if not data or data.surface or type(data.lines)~="table" then return false end
+            local _, id, waiting=detect.scope(data.lines,p.line)
+            if waiting or (id and id.user.."@"..id.host)~=part.identity then return false end
+        end
     end
     return true
 end
@@ -31,32 +40,14 @@ end
 -- Ignore the login line, closed sessions and traffic from previous hosts.
 -- Fail conservatively on nested SSH, container launches and host changes.
 local function scoped(lines, running)
-    local first, host, waiting = 1, nil, false
-    for i, line in ipairs(lines) do
-        local id = detect.promptIdentity(line)
-        if id and (waiting or (host and id.host ~= host)) then first = i end
-        if id then host, waiting = id.host, false end
-        local entry = detect.extractPromptCommand(line)
-        local cmd = entry and entry.cmd or remote.trim(line)
-        if #cmd > 1024 then cmd = cmd:sub(1,1024) end
-        if line:lower():find("jumpserver",1,true) or line:find("SSH资源",1,true)
-            or line:match("^%s*Opt>") or cmd:find("^ssh%s") or cmd:find("^/usr/bin/ssh%s") or cmd:find("^tern%s+ssh%s")
-            or cmd:find("^ssh%.exe%s") or cmd:find("^mosh%s") or line:match("^Last login:")
-            or (entry and detect.isContainerCommand(cmd)) then
-            first, host, waiting = i+1, nil, true
-        elseif line:match("^Connection to .+ closed") or cmd == "exit" or cmd == "logout" then
-            first, host, waiting = i+1, nil, false
-        elseif waiting or (running ~= "" and cmd == running) then
-            first = i+1
-        end
-    end
+    local first, id = detect.scope(lines,running)
     local out = {}
     for i=first,#lines do table.insert(out,lines[i]) end
     local body, clipped = remote.context(out, "", 2000, 262144)
     local rows = {}
     for line in (body.."\n"):gmatch("(.-)\n") do table.insert(rows,line) end
     while #rows > 0 and not rows[#rows]:find("%S") do table.remove(rows) end
-    return rows, first > 1 or clipped
+    return rows, first > 1 or clipped, id and id.user.."@"..id.host
 end
 
 local function isError(line)
@@ -82,16 +73,21 @@ local function filter(rows, term)
     return marks
 end
 
+-- A range or paging action always uses row numbers in the reviewed
+-- snapshot. Number new captures separately so a reference cannot silently
+-- move when the terminal ring rolls over.
 local function page(r, query)
-    local rows = r.rows
-    local total = #rows
-    local first, last, matches
-    if query == "older" and r.start then
-        last = r.start-1
-    elseif query == "newer" and r.stop then
-        first, last = r.stop+1, math.min(total,r.stop+pageSize)
-    elseif query == "errors" then
+    local rows, total = r.rows, #r.rows
+    local first, last, forward, matches = 1, total, false, nil
+    local countLimit = pageSize
+    if query == "older" or query == "newer" or query == "earliest" or query == "latest" then
+        matches = r.matches
+        forward = query == "newer" or query == "earliest"
+        if query == "older" and r.start then last = r.start-1 end
+        if query == "newer" and r.stop then first = r.stop+1 end
+    elseif query == "errors" or query == "earliest errors" or query == "latest errors" then
         matches = filter(rows)
+        forward = query == "earliest errors"
     elseif query:match("^find%s+") then
         local term = query:sub(6):lower()
         if #term > 200 then return nil, "ui_sources_usage" end
@@ -100,33 +96,36 @@ local function page(r, query)
         local a,b = query:match("^(%d+)%s*%-%s*(%d+)$")
         first, last = tonumber(a), tonumber(b)
         if first < 1 or last < first or first > total then return nil, "ui_sources_usage" end
-        last = math.min(last,total)
+        last, forward, countLimit = math.min(last,total), true, 200
     elseif query:match("^%d+$") and tonumber(query) >= 1 then
-        first = math.max(1, total-tonumber(query)+1)
+        first, countLimit = math.max(1,total-tonumber(query)+1), 200
     elseif query ~= "" then
         return nil, "ui_sources_usage"
     end
-    last = last or total
-    first = first or (matches and 1 or math.max(1,last-pageSize+1))
-    local index, text, bytes = {}, {}, 0
-    local clipped = r.clipped
-    for i=last,first,-1 do
+    local start, stop, bytes, text, clipped = nil, nil, 0, {}, r.clipped
+    for i=forward and first or last,forward and last or first,forward and 1 or -1 do
         if not matches or matches[i] then
             local row = string.format("%d  %s",i,rows[i])
-            if #text >= 200 or bytes + #row + 1 > byteLimit then
+            if #text >= countLimit or bytes + #row + 1 > byteLimit then
                 clipped = true
                 break
             end
             bytes = bytes + #row + 1
-            table.insert(index,1,i)
-            table.insert(text,1,row)
+            start, stop = math.min(start or i,i), math.max(stop or i,i)
+            table.insert(text,forward and #text+1 or 1,row)
         end
     end
-    if #text == 0 then return nil, "ui_sources_missing" end
-    r.start, r.stop = index[1], index[#index]
-    local title = t("ui_sources_range",{first=tostring(r.start), last=tostring(r.stop), total=tostring(total)})
+    if not start then return nil, "ui_sources_missing" end
+    local function available(a,b)
+        for i=a,b do if not matches or matches[i] then return true end end
+        return false
+    end
+    r.start, r.stop, r.matches = start, stop, matches
+    local title = t("ui_sources_range",{first=tostring(start),last=tostring(stop),total=tostring(total)})
+        .. " · " .. t("ui_sources_frozen",{number=tostring(r.number)})
     local value = {kind="scroll", count=#text, text=table.concat(text,"\n"), clipped=clipped}
-    return {title=title, older=r.start>1, newer=r.stop<total, preview=value}
+    return {title=title, older=available(1,start-1), newer=available(stop+1,total), preview=value,
+        filtered=matches~=nil}
 end
 
 local function history(s,cx,query)
@@ -135,7 +134,8 @@ local function history(s,cx,query)
     local data = cx.session:read(pane.id,{scrollback=true, lines=2000, max_chars=64000})
     if not data or data.surface or type(data.lines) ~= "table" then return nil, "ui_sources_missing" end
     local rows, clipped = scoped(data.lines,pane.line)
-    local r = {rows=rows, clipped=clipped or (data.more or 0)>0,
+    s.scrollNumber = (s.scrollNumber or 0)+1
+    local r = {rows=rows, number=s.scrollNumber, clipped=clipped or (data.more or 0)>0,
         proof={panes={pane}, epoch=s.routeEpoch, ticket=s.modeTicket}}
     local view, err = page(r,query)
     if not view then return nil,err end
@@ -155,10 +155,27 @@ function M.action(s,cx,action,query,draft)
         r = nil
     elseif s.screenOff then
         r,problem = nil,"ui_sources_link"
+    elseif action:match("^srcdrop%d+$") and not r and s.sourceProof and s.sourceProof.parts then
+        local id = tonumber(action:sub(8))
+        local a = panes.remove(s.sourceProof,id)
+        if a then
+            s.attachment = a
+            if a.kind=="none" then s.sourceProof=nil end
+        end
     elseif action == "srcpanes" then
         r,problem = panes.open(s,cx,query,observe)
     elseif action == "srcscroll" then
-        r, problem = history(s,cx,query or "")
+        if r and r.rows and query and (query:match("^%d") or query=="earliest" or query=="latest"
+            or query=="older" or query=="newer") then
+            if valid(s,cx,r.proof) then
+                local nextPage, err = page(r,query)
+                if nextPage then r.view=nextPage else problem=err end
+            else
+                r, problem = nil, "ui_sources_stale"
+            end
+        else
+            r, problem = history(s,cx,query or "")
+        end
     elseif not r or not valid(s,cx,r.proof) then
         r,problem = nil,"ui_sources_stale"
     elseif action == "srcconfirm" and r.view.preview then
@@ -204,14 +221,16 @@ function M.request(s,cx,q,private,rev)
     local historyCommand = q == "/scroll" or q:match("^/scroll%s")
     local paneCommand = q == "/panes" or q:match("^/panes%s") or q == "@"
     local a = s.attachment
+    local earliest = q:find("最开始的报错",1,true) or q:find("最早的报错",1,true)
+        or q:lower():find("earliest error",1,true)
     local hint = (not a or a.kind == "live") and not s.sourceReview and not s.screenOff and (q:find("更早的日志",1,true)
-        or q:find("最开始的报错",1,true) or q:lower():find("earlier terminal output",1,true))
+        or earliest or q:lower():find("earlier terminal output",1,true))
     if private then
         if historyCommand or paneCommand then cx:toast("warning",t("ui_sources_link")); return true end
         M.clear(s)
         return false
     end
-    local refs = not historyCommand and (paneCommand or q:sub(1,1) ~= "/") and panes.mentions(q)
+    local refs = not historyCommand and (paneCommand or q:sub(1,1) ~= "/") and panes.mentions(q,cx,paneCommand)
     if paneCommand or (refs and not (a and a.kind == "panes" and panes.matches(s.sourceProof,refs))) then
         if cx.session:focused() == s.chat and s.modeTicket and (not rev or rev == (s.attachRev or 0)) then
             local question
@@ -222,7 +241,7 @@ function M.request(s,cx,q,private,rev)
     end
     if historyCommand or hint then
         if cx.session:focused() == s.chat and s.modeTicket and (not rev or rev == (s.attachRev or 0)) then
-            local query = historyCommand and remote.trim(q:sub(8)) or (q:find("报错",1,true) and "errors" or "")
+            local query = historyCommand and remote.trim(q:sub(8)) or (earliest and "earliest errors" or "")
             M.action(s,cx,"srcscroll",query,not historyCommand and q or nil)
         end
         return true
@@ -242,6 +261,43 @@ function M.request(s,cx,q,private,rev)
         end
     end
     return false
+end
+
+-- The only reference positions available to a model are indexes in
+-- the same frozen filtered text that is kept in the local receipt. Never
+-- fetch another pane, terminal row, or file to resolve a model reference.
+function M.evidence(lines, tags)
+    local clues, seen, order = {}, {}, {}
+    for i,row in ipairs(lines) do
+        if #clues<5 and isError(row) then table.insert(clues,i) end
+        if tags and #tags>1 then
+            local trace = row:match([[%f[%a][Tt][Rr][Aa][Cc][Ee][_%-]?[Ii][Dd]["']?%s*[:=]%s*["']?([%w_%.%-]+)]])
+            if trace and #trace>=4 and #trace<=96 then
+                for _,tag in ipairs(tags) do
+                    if i>=tag.first and i<=tag.last then
+                        local match=seen[trace]
+                        if not match then
+                            match={indices={},panes={}}
+                            seen[trace]=match
+                            table.insert(order,trace)
+                        end
+                        if not match.panes[tag.id] then
+                            match.panes[tag.id]=true
+                            table.insert(match.indices,i)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local traces={}
+    for _,trace in ipairs(order) do
+        if #seen[trace].indices>=2 then
+            table.insert(traces,{id=trace,lines=seen[trace].indices})
+            if #traces>=3 then break end
+        end
+    end
+    return {lineCount=#lines,clues=#clues>0 and clues or nil,traces=#traces>0 and traces or nil}
 end
 
 return M

@@ -15,6 +15,12 @@ function M.terminal(p)
         and type(p.block) ~= "string" and type(p.exited) ~= "number"
 end
 
+function M.largeText(s)
+    if #s>=1200 then return true end
+    local _,lines=s:gsub("\n","")
+    return lines>=8
+end
+
 local function sensitive(s)
     -- Exclude only known diagnostic phrases. Other tokens on the same
     -- line, including credentials next to a status, must still be masked.
@@ -23,7 +29,7 @@ local function sensitive(s)
     return lower:find("password") or lower:find("passphrase") or lower:find("passwd")
         or lower:find("authorization") or lower:find("bearer%s") or lower:find("cookie")
         or lower:find("secret") or lower:find("token") or lower:find("api[_%-]?key")
-        or lower:find("private key") or lower:find("://[^%s/]+:[^%s/]+@")
+        or lower:find("private[ _%-]?key") or lower:find("access[ _%-]?key") or lower:find("://[^%s/]+:[^%s/]+@")
         or lower:find("%f[%w]sk%-[%w_-]+") or lower:find("gh[pousr]_[%w_]+")
         or s:find("密码") or s:find("密钥") or s:find("令牌")
 end
@@ -41,24 +47,32 @@ end
 
 -- Only the end of the visible grid is eligible. Skip the local ssh command and
 -- everything before it. Do not read scrollback or attach the SSH arguments.
-function M.context(lines, command, maxLines, maxBytes)
+function M.context(lines, command, maxLines, maxBytes, document)
     local first = math.max(1, #lines - (maxLines or 16) + 1)
     local clipped = first > 1
     for i = #lines, first, -1 do
         local line = lines[i]
-        if M.boundary(line, command) then
+        if not document and M.boundary(line, command) then
             first = i + 1
             break
         end
     end
     local out, bytes = {}, 0
-    local keyMaterial = false
+    local keyMaterial, indent = false, nil
     for i = 1, #lines do
         local s = lines[i]:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("[%z\1-\8\11-\31\127]", "")
         if s:find("BEGIN .-PRIVATE KEY") then keyMaterial = true end
         local endKey = s:find("END .-PRIVATE KEY")
+        -- A YAML key may introduce a folded scalar or an entire subtree.
+        -- Track indentation before applying even a very narrow line range.
+        if document and s:find("%S") then
+            local padding=#s:match("^%s*")
+            if indent and padding<=indent then indent=nil end
+            local field=s:match("^%s*([^:]+):")
+            if not indent and field and sensitive(field) then indent=padding end
+        end
         if i >= first then
-            if keyMaterial or not utf8.len(s) or sensitive(s) or #s > 500 or (#s > 48 and s:match("^[%w+/=]+$")) then
+            if keyMaterial or indent or not utf8.len(s) or sensitive(s) or #s > 500 or (#s > 48 and s:match("^[%w+/=]+$")) then
                 s = t("hidden")
             end
             table.insert(out, s)

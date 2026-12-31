@@ -1,0 +1,28 @@
+# Mixed targets should be visible before opening or exporting the report.
+size 1370 810 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "database issue"
+key Enter
+plugins expect "Answer 1 in local"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+type "check cache"
+key Enter
+plugins expect "Answer 1 in ssh"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+plugins expect "Multiple targets"
+click "[data-id='main.record1.show_1']"
+plugins expect "Multiple targets"
+plugins expect "fixture · check cache"
+click "[data-id='dock.history.detail.export']"
+plugins expect "Markdown saved locally"
+shot mixed

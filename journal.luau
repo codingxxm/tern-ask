@@ -98,17 +98,28 @@ function M.question(s, row, private, data)
     row.journalHost = host and clean(host:gsub("^[^@]+@", ""), 64) or t("ui_history_unknown")
     if s.journalCarry and not private and s.mode == "chat" then
         data.previousChat = s.journalCarry
+        if row.receipt then row.receipt.historyTurns = #s.journalCarry end
         s.journalPending = true
     end
+end
+
+-- A conversation can include several execution targets. Even legacy records
+-- with a last-host-only header carry an individual host on each saved turn.
+local function scope(turns)
+    local first = turns[1] and turns[1].host or t("ui_history_unknown")
+    for _, turn in ipairs(turns) do
+        if turn.host ~= first then return t("ui_history_multiple") end
+    end
+    return first
 end
 
 local function project(s)
     local turns = {}
     for _, each in ipairs(s.journalBase or {}) do table.insert(turns, each) end
-    local turn
+    local turn, firstFailure
     for _, row in ipairs(s.rows) do
         if row.kind == "user" then
-            turn = nil
+            turn, firstFailure = nil, nil
             if not row.journalSkip then
                 turn = {host=row.journalHost or t("ui_history_unknown"), question=clean(row.text, 128),
                     answer="", checks=tern.json.array({})}
@@ -116,11 +127,23 @@ local function project(s)
             end
         elseif turn and row.kind == "text" then
             turn.answer = summary(row.text)
-        elseif turn and row.kind == "tool" and #turn.checks < 6 then
+        elseif turn and row.kind == "tool" then
             local outcome = row.filled and t("ui_filled") or (row.status or "?")
             if type(row.exit) == "number" then outcome = outcome .. " · exit " .. row.exit end
             local host = row.target and clean(row.target:gsub("^[^@]+@", ""), 64) or turn.host
-            table.insert(turn.checks, host .. " · " .. clean(row.command, 160, true) .. " · " .. outcome)
+            local checks = turn.checks
+            table.insert(checks, host .. " · " .. clean(row.command, 160, true) .. " · " .. outcome)
+            if not firstFailure and (row.status == "error" or (row.exit and row.exit ~= 0)) then
+                firstFailure = #checks
+            end
+            -- Preserve the very first check, first failure and latest results.
+            -- The original six-item storage bound still holds for every turn.
+            if #checks > 6 then
+                local drop = firstFailure == 2 and 3 or 2
+                table.remove(checks, drop)
+                if firstFailure and firstFailure > drop then firstFailure = firstFailure - 1 end
+                turn.omitted = (turn.omitted or 0) + 1
+            end
         end
     end
     while #turns > MAX_TURNS do table.remove(turns, 1) end
@@ -130,7 +153,7 @@ local function project(s)
     for _, item in ipairs(turns) do
         if item.question ~= t("hidden") then title=short(item.question, 42); break end
     end
-    return {title=title, at=now, stamp=date(now), host=turns[#turns].host, turns=turns}
+    return {title=title, at=now, stamp=date(now), host=scope(turns), turns=turns}
 end
 
 local function read()
@@ -147,6 +170,7 @@ local function read()
             changed = true
         else
             assert(type(r.id) == "string" and type(r.version) == "string" and #r.turns <= MAX_TURNS)
+            r.host = scope(r.turns)
         end
     end
     if changed then tern.kv.set(KEY, db) end
@@ -174,6 +198,15 @@ local function save(db, s, value)
     s.journalId = value.id
 end
 
+function M.discardCarry(s)
+    if s.journalCarry then
+        for _, row in ipairs(s.rows) do
+            if row.journalIntro then row.text = t("ui_history_detached") end
+        end
+    end
+    s.journalPending, s.journalCarry = nil, nil
+end
+
 function M.completed(s, cx)
     if s.journalPending then s.journalCarry, s.journalPending = nil, nil end
     if not s.journalAuto or s.journalPrivate then return end
@@ -195,31 +228,48 @@ end
 -- Render answers and commands as literal text. A missing diagnosis stays
 -- explicitly unresolved; neither a prompt nor a tool status proves a cause.
 local function report(r)
+    local turns = r.turns
     local items = {"# Ask · " .. t("ui_history_report"), "", "    " .. r.title,
-        "    " .. r.stamp .. " · " .. r.host, "", "## " .. t("ui_history_cause"), ""}
-    local cause = t("ui_history_unresolved")
-    for _, turn in ipairs(r.turns) do
-        if diagnosis(turn.answer) then
-            cause = turn.answer
+        "    " .. r.stamp .. " · " .. scope(turns), ""}
+    -- Keep consecutive visits separate, including A → B → A. An earlier
+    -- diagnosis is not evidence for a later, unrelated visit to the same host.
+    local first = 1
+    while first <= #turns do
+        local host, last = turns[first].host, first
+        if host ~= t("hidden") and host ~= t("ui_history_unknown") then
+            while turns[last+1] and turns[last+1].host == host do last = last + 1 end
         end
-    end
-    table.insert(items, "    " .. cause)
-    table.insert(items, "\n## " .. t("ui_history_verify") .. "\n")
-    for i, turn in ipairs(r.turns) do
-        table.insert(items, "    " .. i .. " · " .. turn.host .. " · " .. turn.question)
-        if turn.answer ~= "" then table.insert(items, "    Ask · " .. turn.answer) end
+        table.insert(items, "## " .. t("ui_history_segment", {n=tostring(first)}) .. "\n")
+        table.insert(items, "    " .. host .. " · " .. turns[first].question)
+        table.insert(items, "\n### " .. t("ui_history_cause") .. "\n")
+        local cause = t("ui_history_unresolved")
+        for i = first, last do
+            if diagnosis(turns[i].answer) then cause = turns[i].answer end
+        end
+        table.insert(items, "    " .. host .. " · " .. cause)
+        table.insert(items, "\n### " .. t("ui_history_verify") .. "\n")
+        for i = first, last do
+            local turn = turns[i]
+            table.insert(items, "    " .. i .. " · " .. host .. " · " .. turn.question)
+            if turn.answer ~= "" then table.insert(items, "    Ask · " .. turn.answer) end
+            table.insert(items, "")
+        end
+        table.insert(items, "### " .. t("ui_history_results") .. "\n")
+        local any = false
+        for i = first, last do
+            if turns[i].omitted then
+                table.insert(items, "    " .. i .. " · " .. t("ui_history_omitted", {n=tostring(turns[i].omitted)}))
+            end
+            for _, cmd in ipairs(turns[i].checks) do
+                table.insert(items, "    " .. i .. " · " .. cmd)
+                any = true
+            end
+        end
+        if not any then table.insert(items, t("ui_history_no_checks")) end
         table.insert(items, "")
+        first = last + 1
     end
-    table.insert(items, "## " .. t("ui_history_results") .. "\n")
-    local any = false
-    for i, turn in ipairs(r.turns) do
-        for _, cmd in ipairs(turn.checks) do
-            table.insert(items, "    " .. i .. " · " .. cmd)
-            any = true
-        end
-    end
-    if not any then table.insert(items, t("ui_history_no_checks")) end
-    table.insert(items, "\n" .. t("ui_history_limits") .. "\n")
+    table.insert(items, t("ui_history_limits") .. "\n")
     return table.concat(items, "\n")
 end
 
@@ -254,6 +304,9 @@ end
 local function handle(s, e, cx)
     local op, prev = e.action, s.journalView
     if op == "back" then s.journalView = nil; return end
+    if op == "templates" or (prev and prev.templates) then
+        return require("./playbooks").action(s, e, clean)
+    end
     if not prev and op ~= "open" and op ~= "export" then return end
     local db = read()
     local query = prev and prev.query or ""
@@ -310,7 +363,9 @@ local function handle(s, e, cx)
                 end
                 assert(type(item.host) == "string" and type(item.question) == "string"
                     and type(item.answer) == "string")
-                table.insert(turns, {host=item.host, question=item.question, answer=item.answer, checks=checks})
+                assert(not item.omitted or (type(item.omitted) == "number" and item.omitted > 0))
+                table.insert(turns, {host=item.host, question=item.question, answer=item.answer,
+                    checks=checks, omitted=item.omitted})
             end
             return turns
         end
@@ -326,8 +381,8 @@ local function handle(s, e, cx)
 end
 
 function M.action(s, e, cx)
-    local ok, branch = pcall(handle, s, e, cx)
-    if ok then return branch end
+    local ok, branch, prompt = pcall(handle, s, e, cx)
+    if ok then return branch, prompt end
     if s.journalView and (e.action == "save" or e.action == "export") then
         -- Keep the selected summary and search text for an explicit retry.
         s.journalView.message, s.journalView.path = t("ui_history_retry"), nil
@@ -342,9 +397,10 @@ function M.reset(s, branch)
     s.journalPrivate, s.journalPending = nil, nil
     s.journalBase, s.journalCarry = branch, branch
     if not branch then return end
-    table.insert(s.rows, {kind="notice", text=t("ui_history_restored")})
+    table.insert(s.rows, {kind="notice", journalIntro=true, text=t("ui_history_restored")})
     for i, turn in ipairs(branch) do
         local lines = {i .. " · " .. turn.host .. " · " .. turn.question}
+        if turn.omitted then table.insert(lines, t("ui_history_omitted", {n=tostring(turn.omitted)})) end
         for _, cmd in ipairs(turn.checks) do table.insert(lines, cmd) end
         if turn.answer ~= "" then table.insert(lines, "Ask · " .. turn.answer) end
         table.insert(s.rows, {kind="notice", text=table.concat(lines, "\n")})

@@ -86,14 +86,18 @@ end
             assert count and 'local tern = require("tern")' in body
             file.write_text(body.replace('local tern = require("tern")', 'local tern = require("tern")\n' + guard, 1))
     # Settle the test host startup before interaction.
+    (work/"one.yml").write_text("password: discarded-value\nport: 80\napi_key: fixture-private\n")
+    (work/"two.yml").write_text("port: 81\napi_key: fixture-private\n")
     scenarios=[]
     for case in cases:
         dest=work/(case.stem+".txt")
         script = case.read_text().replace("@stream-directory@", json.dumps("cd " + shlex.quote(str(work)) + " && clear"))
+        for which in ("one","two"):
+            script=script.replace("@local-"+which+"@",json.dumps("/file "+str(work/(which+".yml"))))
         dest.write_text(script.replace("ready\n", 'ready\nrun "sleep 0.65; clear" done\n',1))
         scenarios.append(dest)
     cases=scenarios
-    subprocess.run(["tern","plugin","test",str(pkg),*map(str,cases),"--out",str(out)],env=env,check=True,timeout=300)
+    subprocess.run(["tern","plugin","test",str(pkg),*map(str,cases),"--out",str(out)],env=env,check=True,timeout=900)
     assert not unexpected.exists(), "Ask attempted to write into tail -f"
     if len(sys.argv) <= 2 and (root.parent/"tern-ssh-hosts"/"tests").is_dir():
         hosts = root.parent/"tern-ssh-hosts"

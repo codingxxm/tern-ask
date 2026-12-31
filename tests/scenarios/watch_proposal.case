@@ -1,0 +1,31 @@
+# Accept, amend, downgrade, or cancel an explicit one-shot analysis.
+size 1140 760 1
+locale zh-CN
+ready
+run "echo INFO-idle" done
+key Meta+Enter
+plugins expect "本地后台执行"
+type "帮我盯着 Apollo，如果连续出现 3 次 503，就分析一下原因并通知我。"
+key Enter
+plugins expect "提醒待确认"
+plugins expect "连续 3 行包含 503"
+plugins expect "只匹配确认后的新输出"
+shot proposal
+click "[data-id='dock.watch.proposal.switch']"
+plugins expect "仅通知一次"
+click "[data-id='dock.watch.proposal.rev']"
+plugins expect "/watch propose streak 3 503"
+key Enter
+plugins expect "提醒待确认"
+click "[data-id='dock.watch.proposal.confirm']"
+plugins expect "等待匹配"
+plugins expect "仅通知一次"
+type "帮我盯一下这个服务，出现异常就分析原因并通知我"
+key Enter
+plugins expect "提醒待确认"
+key Escape
+plugins expect "等待匹配"
+plugins expect "连续 3 行包含 503"
+type "/watch clear"
+key Enter
+plugins expect "观察输出"

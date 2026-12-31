@@ -11,8 +11,13 @@ end
 M.lineCount = lineCount
 
 function M.update(s, d)
+    local old=s.monitor and s.monitor.proposal
+    local current=d.monitor and d.monitor.proposal
+    if old~=current then
+        s.serial,s.watchFolded,s.confirmWatch=s.serial+1,false,false
+    end
     if not d.monitor or not s.monitor or (d.monitor.matched and not s.monitor.matched)
-        or (d.monitor.expanded and not s.monitor.expanded) or (d.monitor.summary ~= s.monitor.summary)
+        or (d.monitor.expanded and not s.monitor.expanded) or (d.monitor.summary ~= s.monitor.summary) or d.monitor.trend~=s.monitor.trend
         or (s.monitor.stopped and not d.monitor.stopped)
         or (d.monitor.config and not s.monitor.config) or (d.monitor.armed and not s.monitor.armed) then
         s.watchFolded, s.confirmWatch = false, false
@@ -38,7 +43,7 @@ function M.transcript(s, items)
         end
     end
     if showWatch and s.monitor.expanded then
-        local hint = s.monitor.summary and t("ui_watch_group_hint")
+        local hint = s.monitor.trend and t("ui_watch_trend_hint") or s.monitor.summary and t("ui_watch_group_hint")
             or t("ui_watch_hint",{lines=lineCount(s.monitor.previewCount)})
         table.insert(items,ui.node("text",{key="watchHint",spans={ui.span(hint,"muted")}}))
         table.insert(items,ui.node("code",{key="watchLog",text=s.monitor.text or t("ui_watch_empty"),lang="text",wrap=true}))
@@ -63,6 +68,26 @@ end
 
 function M.panel(s)
     local w, folded = s.monitor, s.watchFolded
+    -- Use the existing card in place. Hide unrelated controls until this
+    -- proposal is resolved. An already armed rule remains visible below it.
+    if w.proposal then
+        local target=s.target~="" and s.target or t("ui_watch_current")
+        local rows={
+            ui.node("text",{key="condition",wrap="char",spans={ui.span(w.proposalText,"strong")}}),
+        }
+        if w.armed then
+            table.insert(rows,ui.node("text",{key="previous",wrap="char",spans={ui.span(w.rule,"warning")}}))
+        end
+        table.insert(rows,watchRow("proposal",{
+            watchButton(s,"switch",w.proposalAuto and "ui_watch_disable_auto" or "ui_watch_enable_auto"),
+            watchButton(s,"rev","ui_watch_edit"),
+            ui.node("col",{grow=1}),
+            watchButton(s,"dismiss","ui_attach_cancel"),
+            watchButton(s,"confirm","ui_watch_apply",{variant="primary"}),
+        }))
+        return ui.node("card",{key="watch",head={ui.span(t("ui_watch_pending"),"strong"),
+            ui.span(" · "..target,"muted")}},rows)
+    end
     local narrow = (s.cx.cols or 100) < 76
     local head = {
         ui.span(w.stopped and "▪ " or "● ", w.stopped and "muted" or "accent"),
@@ -108,15 +133,20 @@ function M.panel(s)
         local samples = w.expanded and not w.summary and not s.previewing
         local buttons = {
             watchButton(s,"show","ui_watch_show",{icon="list",on=samples,variant="default",title=samples and t("ui_watch_collapse")}),
-            watchButton(s,"summary","ui_watch_groups",{icon="chart",on=w.summary and not s.previewing,variant="default",title=w.summary and t("ui_watch_collapse_groups")}),
+            watchButton(s,"summary","ui_watch_groups",{icon="chart",on=w.summary and not w.trend and not s.previewing,variant="default",title=w.summary and not w.trend and t("ui_watch_collapse_groups")}),
         }
+        if w.summary then
+            table.insert(buttons,watchButton(s,"trend","ui_watch_trend",{on=w.trend,variant="default"}))
+        end
         if not w.stopped then
             table.insert(buttons,watchButton(s,"rules","ui_watch_rules",
                 {icon="bell",on=w.config,title=w.config and t("ui_watch_hide_rules")}))
         end
         if w.rows > 0 and not s.draft:find("^%s*!") then
             table.insert(buttons,ui.node("col",{grow=1}))
-            if w.summary then
+            if w.trend then
+                table.insert(buttons,watchButton(s,"report","ui_watch_trend_attach",{icon="plus"}))
+            elseif w.summary then
                 table.insert(buttons,watchButton(s,"issues","ui_watch_attach_groups",{icon="plus"}))
             else
                 table.insert(buttons,watchButton(s,"attach","ui_watch_attach",

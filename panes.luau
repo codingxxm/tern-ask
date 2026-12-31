@@ -15,16 +15,37 @@ local function name(value)
     return value
 end
 
-function M.mentions(q)
+-- Prefer a complete known alias, including non-ASCII names, before
+-- stripping adjacent Chinese prose. Unknown @annotations stay in chat.
+function M.mentions(q, cx, explicit)
     if not q:find("@",1,true) then return nil end
+    local aliases = {}
+    local function add(value)
+        local key = name(value)
+        if key then aliases[key:lower()]=true end
+    end
+    if cx and cx.session.tabs and cx.session.panes then
+        for _,tab in ipairs(cx.session:tabs()) do add(tab.name) end
+        for _,p in ipairs(cx.session:panes()) do
+            if remote.terminal(p) and not p.parked then
+                local dest = target.parse(remote.running(p))
+                if dest then add(dest.host:match("([^@]+)$")) end
+            end
+        end
+    end
     local refs = {}
-    for pos, ref in q:gmatch("()@([^%s@]+)") do
-        -- Preserve user@host and e-mail addresses. Numeric mentions can
-        -- abut Chinese prose, e.g. 对比@10和@12.
+    for pos, raw in q:gmatch("()@([^%s@]+)") do
         if pos==1 or not q:sub(pos-1,pos-1):find("[%w_.%-]") then
-            ref = ref:match("^(%d+)和") or ref:match("^(%d+)的") or ref:match("^(%d+)与")
-                or ref:gsub("[,.:!?]+$",""):gsub("，$",""):gsub("。$",""):gsub("？$","")
-            if name(ref) then table.insert(refs,ref:lower()) end
+            local word, ref = raw:lower(), nil
+            for key in pairs(aliases) do
+                if word:sub(1,#key)==key and not word:sub(#key+1,#key+1):find("[%w_%.%-]")
+                    and (not ref or #key>#ref) then ref=key end
+            end
+            local token = word:match("^([%w_%.%-]+)")
+            if token then token=token:gsub("%.+$","") end
+            if not ref and token and (token:match("^%d+$") or aliases[token]) then ref=token end
+            if not ref and (not cx or explicit) then ref=token or word end
+            if name(ref) then table.insert(refs,ref) end
         end
     end
     if #refs > 0 then return refs end
@@ -32,6 +53,9 @@ end
 
 function M.matches(proof,refs)
     if not proof or not proof.names then return false end
+    -- A user-confirmed manual selection supersedes ambiguous aliases in
+    -- this exact set of references. Never resolve the chosen IDs again.
+    if proof.refs == table.concat(refs," ") then return true end
     for _, ref in ipairs(refs) do
         if not proof.names[ref] then return false end
     end
@@ -66,6 +90,7 @@ end
 
 function M.open(s,cx,refs,observe)
     local r = {list={}, offset=0, proof={epoch=s.routeEpoch, ticket=s.modeTicket}}
+    r.proof.refs = refs and table.concat(refs," ")
     local tabs = {}
     for _, tab in ipairs(cx.session:tabs()) do tabs[tab.id]=name(tab.name) end
     local ids = {}
@@ -108,28 +133,55 @@ function M.open(s,cx,refs,observe)
     return r,warning
 end
 
+-- Only this filtered text and the removable IDs are shared with the UI.
+-- Keep captured parts in the controller so removing one never re-reads
+-- or changes another pane that has since scrolled.
+local function combine(proof)
+    local tags, chunks, clipped, start = {}, {}, false, 1
+    for _,p in ipairs(proof.panes) do
+        local part=proof.parts[p.id]
+        table.insert(chunks,part.text)
+        local _,breaks=part.text:gsub("\n","")
+        table.insert(tags,{id=tostring(p.id),label=part.alias or tostring(p.id),
+            first=start+1,last=start+breaks})
+        start=start+breaks+2
+        clipped = clipped or part.clipped
+    end
+    local body=table.concat(chunks,"\n\n")
+    local _, lines = body:gsub("\n","")
+    return {kind="panes",text=body,count=lines+1,clipped=clipped,tags=tags}
+end
+
+function M.remove(proof,id)
+    for i,p in ipairs(proof.panes) do
+        if p.id==id then
+            table.remove(proof.panes,i)
+            proof.parts[id]=nil
+            if #proof.panes==0 then return {kind="none",readOnly=true} end
+            return combine(proof)
+        end
+    end
+end
+
 local function preview(r,cx,scoped)
     local n = #r.proof.panes
     if n==0 then return "ui_sources_pick" end
-    local chunks, clipped = {}, false
+    local parts = {}
     local cap = math.min(8000,math.floor(11500/n))
     for _,item in ipairs(r.list) do
         if item.checked then
             local p = item.meta
             local data = cx.session:read(p.id,{scrollback=false,lines=60,max_chars=8000})
             if not data or data.surface or type(data.lines)~="table" then return "ui_sources_missing" end
-            local filtered, isolated = scoped(data.lines,p.line)
+            local filtered, isolated, identity = scoped(data.lines,p.line)
             local text, cut = remote.context(filtered,"",60,cap)
-            clipped = clipped or isolated
             if not text:find("%S") then return "ui_sources_missing" end
-            clipped = clipped or cut or (data.more or 0)>0
-            table.insert(chunks,"["..item.label.."]\n"..text)
+            parts[p.id]={text="["..item.label.."]\n"..text,alias=item.alias,identity=identity,
+                clipped=isolated or cut or (data.more or 0)>0}
         end
     end
-    local body = table.concat(chunks,"\n\n")
-    local _, lines = body:gsub("\n","")
-    r.view = {panes=true,title=t("ui_sources_compare",{count=tostring(n)}),
-        preview={kind="panes",text=body,count=lines+1,clipped=clipped}}
+    r.proof.parts=parts
+    r.view = {panes=true,title=t("ui_sources_compare",{count=tostring(n)}),preview=combine(r.proof)}
 end
 
 function M.action(r,cx,action,scoped)
@@ -144,6 +196,7 @@ function M.action(r,cx,action,scoped)
     else
         if action=="srcback" and r.view.back then r.offset=r.offset-perPage end
         if action=="srcmore" and r.view.more then r.offset=r.offset+perPage end
+        r.proof.parts=nil
         refresh(r)
     end
 end

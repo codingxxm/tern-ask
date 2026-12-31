@@ -24,17 +24,24 @@ local function send(s, deliver, action, index, text)
 end
 
 function M.find(s, deliver, text)
-    if not s.switching and s.journal and not s.journal.selected then send(s, deliver, "find", nil, text) end
+    if not s.switching and s.journal and not s.journal.selected then
+        if s.journal.templates then
+            -- Never persist on Enter. Only the explicit Save button writes.
+            return
+        end
+        send(s, deliver, "find", nil, text)
+    end
 end
 
 function M.action(s, name, deliver)
     if not s.journal then
-        if s.menu and (name == "open" or name == "export") then send(s, deliver, name) end
+        if s.menu and (name == "open" or name == "export" or name == "templates") then send(s, deliver, name) end
         return
     end
     local j = s.journal
     local action, index = name:match("^(%a+)_(%d+)$")
     action, index = action or name, tonumber(index)
+    if name == "store" and j.editing then return send(s, deliver, "store", nil, s.journalSearch.draft) end
     if name == "continue" then action, index = "branch", #j.selected.turns end
     if name == "find" then return M.find(s, deliver, s.journalSearch.draft) end
     if name == "copy" and j.path then
@@ -46,7 +53,7 @@ function M.action(s, name, deliver)
         s.confirmHistory, s.serial = nil, s.serial + 1
         return
     end
-    if action == "clear" or action == "delete" or action == "branch"
+    if action == "clear" or action == "delete" or action == "branch" or action == "remove"
         or (action == "days" and j.days == 30 and j.total > 0) then
         s.confirmHistory, s.serial = {action=action, index=index}, s.serial + 1
         return
@@ -62,7 +69,7 @@ function M.update(s, j)
     if j and s.journal and j.revision == s.journal.revision then return end
     if not j then
         s.journalSearch, s.hasComposer = nil, false
-    elseif not s.journalSearch or not s.journal or j.query ~= s.journal.query then
+    elseif not s.journalSearch or not s.journal or j.query ~= s.journal.query or j.editing ~= s.journal.editing then
         s.journalSearch = {draft=j.query, cursor=0, cx=s.cx}
         for _, cp in utf8.codes(j.query) do
             s.journalSearch.cursor = s.journalSearch.cursor + (cp > 65535 and 2 or 1)
@@ -71,16 +78,66 @@ function M.update(s, j)
     s.journal, s.confirmHistory, s.serial = j, nil, s.serial + 1
 end
 
+local function plans(s, b)
+    local j, main, controls = s.journal, {}, {}
+    local book = j.book
+    if j.editing then
+        table.insert(main, line(t("ui_plan_editor"), "strong"))
+        table.insert(main, line(t("ui_plan_edit_help")))
+        if not s.journalSearch.focused then
+            s.cx:frame({{"focus", M.editor}})
+            s.journalSearch.focused = true
+        end
+        table.insert(controls, ui.node("editor", {key="filter", text=s.journalSearch.draft,
+            cursor=s.journalSearch.cursor, maxLines=10, placeholder=t("ui_plan_example"), sendable=false}))
+        table.insert(controls, row("edit", {b("templates", t("ui_history_cancel")), b("store", t("ui_plan_store"), true)}))
+    elseif book then
+        table.insert(main, line(book.title, "strong"))
+        local target = j.target and j.target ~= "" and j.target or t("chat_only")
+        if s.context and s.context.dir then target = target .. " · " .. s.context.dir end
+        table.insert(main, line(target, "strong accent"))
+        for i, step in ipairs(book.steps) do table.insert(main, ui.text(i .. ". " .. step)) end
+        table.insert(main, line(t("ui_plan_confirm")))
+        if s.confirmHistory then
+            table.insert(controls, line(t("ui_plan_remove"), "strong warning"))
+            table.insert(controls, row("confirm", {b("cancel", t("ui_history_cancel")),
+                b("confirm", t("ui_history_confirm"), true)}))
+        else
+            local buttons = {b("templates", t("ui_plan_all")),
+                b("edit", t(book.index and "ui_plan_edit" or "ui_plan_copy"))}
+            if book.index then table.insert(buttons,b("remove", t("ui_history_delete"))) end
+            table.insert(buttons,b("use", t("ui_plan_use"),true))
+            table.insert(controls, row("preview", buttons))
+        end
+    else
+        table.insert(main, line(t("ui_plan_title"), "strong"))
+        table.insert(main, line(t("ui_plan_privacy")))
+        for i, plan in ipairs(j.plans) do
+            table.insert(main, row("plan" .. i, {b("choose_" .. i, plan.title),
+                line(t(plan.index and "ui_plan_local" or "ui_plan_builtin", {n=tostring(#plan.steps)}))}))
+        end
+        local buttons = {b("back", t("ui_history_back")), b("create", t("ui_plan_create"))}
+        if j.suggested then table.insert(buttons, b("derive",t("ui_plan_derive"),true)) end
+        table.insert(controls, row("plans", buttons))
+    end
+    if j.message then table.insert(main,line(j.message, "strong accent")) end
+    return {main=ui.col(main), dock=ui.col({ui.node("col", {key="history", gap="xs"}, controls)})}
+end
+
 function M.view(s)
     local j = s.journal
     local function b(key, label, primary) return button(s, key, label, primary) end
     local main, controls = {}, {}
+    if j.templates then return plans(s, b) end
     local active = j.selected
     if active then
         table.insert(main, line(active.title, "strong"))
         table.insert(main, line(active.stamp .. " · " .. active.host))
         for i, turn in ipairs(active.turns) do
             table.insert(main, line(i .. " · " .. turn.host .. " · " .. turn.question, "strong"))
+            if turn.omitted then
+                table.insert(main, line(t("ui_history_omitted", {n=tostring(turn.omitted)})))
+            end
             for _, check in ipairs(turn.checks) do
                 table.insert(main, ui.node("code", {text=check, lang="text", wrap=true}))
             end

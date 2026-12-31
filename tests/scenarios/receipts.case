@@ -20,3 +20,19 @@ shot sent
 type "!inspect"
 key Enter
 plugins expect "未附屏幕和目录"
+
+focus left
+run "clear; echo context-first; echo ERROR evidence-421; echo context-last" done
+focus right
+type "locate receipt"
+key Enter
+plugins expect "Diagnostic sample"
+plugins expect "查看引用"
+focus left
+run "clear; echo DIFFERENT-GRID" done
+focus right
+click "[data-id='main.evidenceq3']"
+plugins expect "context-first"
+plugins expect "ERROR evidence-421"
+plugins expect "context-last"
+shot evidence

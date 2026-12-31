@@ -151,7 +151,7 @@ function rpc.start(callbacks, model, mode, initialReadOnly)
         "omp", "--mode", "rpc", "--no-ui", "--no-tools", "--no-session",
         "--no-extensions", "--no-prewalk", "--no-title", "--no-skills",
         "--no-rules", "--no-context-files", "--offline",
-        "--system-prompt", t("rpc_system"),
+        "--system-prompt", t("rpc_system").."\n"..t("rpc_evidence"),
     }
     -- An unset Carly preference delegates model selection to omp. Keep an
     -- explicit choice intact, including presets and provider-qualified IDs.

@@ -6,20 +6,27 @@ local t, remote = package.loaded["./i18n"], dofile("remote.luau")
 package.loaded["./target"]=dofile("target.luau")
 local detect=dofile("detect.luau")
 local clock, timer = 0
+local sent
+local fakeRpc={start=function(_,_,mode,readonly)
+    assert(mode=="chat" and readonly)
+    return {prompt=function() return true end,stop=function() end}
+end}
 local M = dofile("monitor.luau")({
+    json={encode=function(d) sent=d; return "{}" end},
     now=function() return clock end,
     timer=function(ms, fn)
+        if ms==90000 then return {cancel=function() end} end
         assert(ms == 1000)
         timer={f=fn, cancel=function(self) self.cancelled = true end}
         return timer
     end,
     sha256=function(text) return "H"..text end,
-},remote,t,nil,detect)
+},remote,t,fakeRpc,detect)
 local s={source={pane=7,kind="terminal"},phase="idle"}
 local pane={kind="terminal",busy=true,running={line="tail -f service.log"}}
 local saved={"private history","$ tail -f service.log","start","password=fixture"}
 local visible={"$ tail -f service.log","start","password=fixture"}
-local cx={session={}}
+local cx={session={},settings={get=function() return "offline" end}}
 function cx.session:pane(id) assert(id==7);return pane end
 function cx.session:read(id,opts)
     assert(id==7)
@@ -79,6 +86,13 @@ action("clear")
 assert(not M.view(s) and s.attachment.kind=="none")
 print("Bounded read-only monitoring, range, redaction, reset and lifecycle passed")
 
+saved={"[user@old logs]$ tail -f old","OLD-ERROR-A","Connection to A closed.","Opt> 2",
+    "[user@new logs]$ tail -f new","NEW-INFO-B"}
+visible=saved
+action("start")
+action("show")
+assert(not M.view(s).text:find("OLD-ERROR-A",1,true) and M.view(s).text:find("NEW-INFO-B",1,true))
+action("clear")
 local G=package.loaded["./watchgroups"]
 local function summarize(rows)
     return G.build({first=1,total=#rows},function(_,id) return rows[id] end,t)
@@ -179,11 +193,17 @@ assert(#cleared==7)
 local phrase="帮我盯一下这个服务，出现异常分析原因并通知我"
 assert(M.handle(s,cx,phrase,refresh,true))
 assert(not M.active(s) and warnings[#warnings]==t("ui_watch_no_auto"))
-assert(M.handle(s,cx,phrase,refresh))
-assert(M.active(s) and M.view(s).auto)
+for _,q in ipairs({phrase,phrase:gsub("异常分析","异常就分析",1).."。","帮我盯着 Apollo，如果连续出现 3 次 503，就分析一下原因并通知我。"}) do
+    assert(M.handle(s,cx,q,refresh))
+    assert(not M.active(s) and M.view(s).proposal and not M.view(s).auto)
+    if q:find("503",1,true) then assert(s.monitor.proposal.count==3 and s.monitor.proposal.word=="503") end
+    action("confirm")
+    assert(M.active(s) and M.view(s).auto)
+    action("clear")
+end
 action("clear")
 assert(not M.handle(s,cx,"explain errors",refresh))
-for _,line in ipairs({"[user@new logs]$ tail -f other", "[user@old logs]$ ssh new", "Connection to old closed."}) do
+for _,line in ipairs({"[other@old logs]$ tail -f other","[user@new logs]$ tail -f other", "[user@old logs]$ ssh new", "Connection to old closed."}) do
     saved={"[user@old logs]$ tail -f log","INFO initial"}
     visible=saved
     action("alert auto error")
@@ -196,3 +216,151 @@ for _,line in ipairs({"[user@new logs]$ tail -f other", "[user@old logs]$ ssh ne
     action("clear")
 end
 print("One-shot new-row conditions, streaks, notification privacy and opt-out passed")
+
+-- Rows visible before authorization must never trigger or enter the isolated prompt.
+for _,arm in ipairs({"alert auto error","alert auto"}) do
+    saved={"INFO seed"}
+    visible=saved
+    action(arm=="alert auto" and "alert error" or "start")
+    local n=#posted
+    sent=nil
+    saved[#saved+1]="ERROR before authorization"
+    action(arm)
+    tick()
+    assert(not sent and #posted==n and M.view(s).armed)
+    append("ERROR new only")
+    assert(sent and sent.screen=="ERROR new only" and #posted==n+1)
+    append("ERROR ignored")
+    assert(#posted==n+1)
+    action("clear")
+end
+action("alert streak 2 503")
+append("503")
+action("auto")
+append("503")
+assert(M.view(s).armed)
+append("503")
+assert(M.view(s).matched and sent.screen=="503\n503")
+action("clear")
+print("New-only rule and auto-analysis authorization boundary passed")
+
+-- Invalid configuration is atomic, even for a stopped watch with a staged excerpt.
+action("alert streak 1 503")
+assert(not s.monitor)
+action("alert streak 100 503")
+local armed=s.monitor.rule
+action("alert streak 101 503")
+assert(s.monitor.rule==armed and armed.count==100)
+action("stop")
+action("attach")
+local stopped, staged=s.monitor, s.attachment
+for _,cmd in ipairs({"alert streak 1 503","alert streak 101 503","alert auto","alert text password=example"}) do
+    action(cmd)
+    assert(s.monitor==stopped and not M.active(s) and s.attachment==staged)
+end
+s.screenOff=true
+action("alert auto error")
+assert(s.monitor==stopped and s.attachment==staged)
+s.screenOff=false
+s.mode="ssh"
+action("alert done")
+assert(s.monitor==stopped and s.attachment==staged)
+s.mode="local"
+action("clear")
+print("Atomic rejection of invalid alert rules passed")
+
+for _,row in ipairs({'{"error":null,"level":"info","status":200}','{"level":"info","error":null}',
+    'log.level=info error=null'}) do assert(G.level(row)==3,row) end
+assert(G.level('{"severity":"ERROR"}')==1)
+assert(G.level('GET /error HTTP/1.1 200')~=1)
+assert(G.level('[错误] 数据库连接异常')==1)
+assert(G.level('【警告】重试')==2)
+assert(G.level('ERROR: password authentication failed for user "demo"')==1)
+saved={"INFO regular"}
+visible=saved
+action("alert ready")
+for _,line in ipairs({"INFO server ready: false","WARN still waiting for server ready signal",
+    "INFO no longer listening on port 8080","INFO waiting until service ready","INFO server ready=0",
+    "INFO service ready if all checks pass","INFO 等待服务已就绪"}) do
+    append(line)
+    assert(M.view(s).armed,line)
+end
+append("INFO server ready: true")
+assert(M.view(s).matched)
+action("alert auto error")
+sent=nil
+append('ERROR: password authentication failed for user "demo"')
+assert(M.view(s).matched and not sent and M.view(s).hit=="ERROR "..t("hidden"))
+action("clear")
+print("Structured severity, redacted errors and readiness negatives passed")
+
+local stacks=summarize({
+    "01:00:01 ERROR request failed traceId=abc","Caused by: java.net.UnknownHostException: db","    at A.start(A.java:45)",
+    "01:00:02 ERROR request failed traceId=xyz","Caused by: java.net.SocketTimeoutException: timeout","    at B.start(B.java:25)",
+    "01:00:03 ERROR request failed traceId=def","Caused by: java.net.UnknownHostException: db","    at A.start(A.java:49)"})
+assert(stacks.levels[1]==3 and stacks.repeated==1 and #stacks.buckets==2)
+assert(stacks.text:find("UnknownHostException",1,true) and stacks.text:find("SocketTimeoutException",1,true))
+assert(stacks.text:find("#1 → #7",1,true))
+assert(summarize({"ERROR job","    at A.start(X:1)","ERROR job","    at B.start(X:1)"}).repeated==0)
+assert(summarize({"2026-12-30T10:01:01.123+08:00 INFO Heartbeat","2026-12-30T10:01:02.123+08:00 INFO Heartbeat"}).repeated==1)
+print("Distinct causes, first frames, IDs and timestamps passed")
+
+local request="帮我盯着 Apollo，如果连续出现 3 次 503，就分析一下原因并通知我。"
+saved={"INFO seed"}
+visible=saved
+assert(M.handle(s,cx,request,refresh))
+assert(M.view(s).proposal=="auto streak 3 503" and not M.active(s))
+action("switch")
+assert(M.view(s).proposal=="streak 3 503" and not M.active(s))
+action("propose streak 1 503")
+assert(M.view(s).proposal=="streak 3 503" and not M.active(s))
+action("propose text DB-42")
+action("confirm")
+assert(s.monitor.rule.word=="db-42" and not M.view(s).auto)
+assert(M.handle(s,cx,request,refresh))
+M.private(s)
+assert(not M.view(s).proposalAuto)
+action("dismiss")
+assert(s.monitor.rule.word=="db-42")
+action("clear")
+assert(M.handle(s,cx,request,refresh))
+s.target="new"
+action("confirm")
+assert(not s.monitor)
+assert(M.handle(s,cx,request,refresh))
+action("dismiss")
+assert(not s.monitor)
+print("Watch proposal, consent revocation, edit and cancellation passed")
+
+-- Two adjacent minute windows, frozen on stop. Initial visible errors have
+-- no reliable arrival time and must not inflate the baseline.
+saved={"ERROR seed out of range"}
+visible=saved
+action()
+action("trend")
+assert(M.view(s).text:find("样本不足",1,true))
+for n=1,120 do
+    if n<=3 then append("ERROR failure")
+    elseif n==119 then append("ERROR new type")
+    else tick() end
+end
+local trend=M.view(s).text
+assert(trend:find("3 → 1",1,true) and trend:find("错误减少",1,true))
+assert(trend:find("新增 1 类错误",1,true) and trend:find("ERROR new type",1,true))
+assert(trend:find("#2 → #4",1,true) and not trend:find("seed",1,true))
+assert(not trend:find("样本不足",1,true))
+action("report")
+assert(s.attachment.text==trend and not M.view(s).expanded)
+assert(M.handle(s,cx,"现在服务恢复正常了吗？",refresh))
+assert(M.view(s).trend and M.view(s).text:find("无法确认服务已恢复",1,true))
+for n=1,61 do tick() end
+assert(M.view(s).text:find("没有可用新样本",1,true))
+assert(s.attachment.text==trend)
+s.monitor.gap=true
+assert(M.view(s).text:find("样本不足",1,true) and not M.view(s).text:find("错误减少",1,true))
+action("stop")
+local frozen=M.view(s).text
+clock=clock+60000
+assert(M.view(s).text==frozen)
+action("clear")
+print("Rolling two-minute comparison, omissions, silence and frozen report passed")

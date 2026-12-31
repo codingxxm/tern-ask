@@ -1,20 +1,51 @@
--- Aggregate only the bounded, already-filtered watch ring. A repeated line
--- with a different timestamp is one group. Never normalize away a port,
--- request ID, host, exit code or any other part of the message.
+-- Aggregate the bounded, filtered ring. Keep raw samples intact. Fingerprints
+-- may ignore timestamps and labeled correlation IDs, but not hosts or ports.
 local G = {}
 local severity = {ERROR=1, FATAL=1, SEVERE=1, PANIC=1, WARN=2, WARNING=2, INFO=3, DEBUG=4, TRACE=4}
 
-function G.level(row)
-    local level = 5
-    for word in row:upper():gmatch("%f[%a]%a+%f[%A]") do
-        if severity[word] then level = severity[word]; break end
+-- Prefer structured level fields. In tests without the Tern JSON decoder the
+-- fallback recognizes simple fields but never treats an "error" key as a level.
+local fields={"level","severity","log.level","levelname","severityText"}
+local chinese={["错误"]=1,["异常"]=1,["严重"]=1,["警告"]=2,["告警"]=2,["信息"]=3}
+local function rank(v)
+    if type(v)=="string" then return severity[v:upper()] or chinese[v] end
+end
+
+function G.level(row,decode)
+    if row:match("^%s*{") then
+        if decode then
+            local ok, data=pcall(decode,row)
+            if ok and type(data)=="table" then
+                for _,key in ipairs(fields) do
+                    local value=rank(data[key] or data[key:upper()])
+                    if value then return value end
+                end
+                return 5
+            end
+        end
+        for _,key in ipairs(fields) do
+            local value=rank(row:lower():match('"'..key:lower():gsub("%.","%%.")..'"%s*:%s*"([^"]+)"'))
+            if value then return value end
+        end
+        return 5
     end
-    if level == 5 and (row:match("^%s*[%w_.$]+Exception%f[%W]") or row:match("^Traceback %(")) then return 1 end
-    return level
+    local explicit=row:lower():match('%f[%a]level%s*=%s*"?([%a]+)')
+    if rank(explicit) then return rank(explicit) end
+    -- Do not promote URL paths, e-mail addresses or arbitrary message words.
+    for word in (" "..row.." "):gmatch("[%s%[%(|>]([%a]+)%f[%s:%]%)|]") do
+        if severity[word:upper()] then return severity[word:upper()] end
+    end
+    for word,level in pairs(chinese) do
+        if row:find("["..word.."]",1,true) or row:find("【"..word.."】",1,true)
+            or row:find("^%s*"..word.."[:%s]") or row:find("^%s*"..word.."：") then return level end
+    end
+    if row:match("^%s*[%w_.$]+Exception%f[%W]") or row:match("^Traceback %(") then return 1 end
+    return 5
 end
 
 local function signature(row)
     local stamp,body = row:match("^%s*%[?(%d%d%d%d%-%d%d%-%d%d[T ]%d%d:%d%d:%d%d[.,]?%d*Z?)%]?%s+(.+)$")
+    if not stamp then stamp,body = row:match("^%s*%[?(%d%d%d%d%-%d%d%-%d%d[T ]%d%d:%d%d:%d%d[.,]?%d*[+-]%d%d:?%d%d)%]?%s+(.+)$") end
     if not stamp then stamp,body = row:match("^%s*%[?(%d%d:%d%d:%d%d[.,]?%d*)%]?%s+(.+)$") end
     return body or row, stamp
 end
@@ -32,33 +63,61 @@ local function short(text)
     return text:sub(1,pos-1) .. "…"
 end
 
+local function normalize(message)
+    return (message:gsub('([%a_%-]+)(["%s]*[:=]%s*"?)([%w_.%-]+)',function(key,sep,val)
+        local field=key:lower():gsub("[_%-]","")
+        if field=="traceid" or field=="requestid" then return key..sep.."*" end
+        return key..sep..val
+    end))
+end
+
+-- Finish reading an exception before grouping its heading. Differing causes
+-- and first frames are distinct even for two identical ERROR headlines.
+local function event(w,lineAt,first,body,level)
+    if level~=1 then return body,body,first end
+    local last,root,frame,exception=first
+    while last<w.total do
+        local line=lineAt(w,last+1)
+        if not continuation(line) then break end
+        last=last+1
+        local cause=line:match("^%s*Caused by:%s*(.+)")
+        if cause then root,frame=normalize(cause),nil
+        elseif not frame and line:match("^%s+at ") then frame=line:match("^%s+at%s+([^%(]+)")
+        elseif not exception then exception=line:match("^%s*([%w_.$]+Exception)") or line:match("^%s*([%w_.$]+Error)") end
+    end
+    local title=normalize(body)
+    local id=table.concat({title,exception or "",root or "",frame or ""},"\0")
+    local cause=root or exception
+    local label=title..(cause and " · "..cause or "")..(frame and " @ "..frame or "")
+    return id,label,last
+end
+
 function G.build(w, lineAt, t)
     if w.groups and w.groups.version == w.total and w.groups.gap == w.gap then return w.groups end
     local indexed, buckets = {}, {}
     local levels, repeated = {0,0,0,0,0}, 0
-    local hidden, lastProblem, previous = t("hidden"), nil, nil
-    for i = w.first,w.total do
+    local hidden, lastProblem, i = t("hidden"), nil, w.first
+    while i<=w.total do
         local row = lineAt(w,i)
-        if previous and previous.level == 1 and continuation(row) then
-            previous.stackEnd = i
-        elseif row ~= hidden then
-            local key,stamp = signature(row)
+        if row ~= hidden then
+            local body,stamp = signature(row)
+            local level = G.level(body,w.decode)
+            local key,label,last = event(w,lineAt,i,body,level)
             local bucket = indexed[key]
             if not bucket then
-                bucket = {key=key,level=G.level(key),first=i,start=stamp,count=0}
+                bucket = {key=label,level=level,first=i,start=stamp,count=0,ids={}}
                 indexed[key] = bucket
                 buckets[#buckets+1] = bucket
             else
                 repeated = repeated + 1
             end
             bucket.last, bucket.finish, bucket.count = i, stamp, bucket.count+1
-            bucket.stackEnd = nil
-            levels[bucket.level] = levels[bucket.level]+1
-            if bucket.level == 1 or (bucket.level == 2 and (not lastProblem or lastProblem.level == 2)) then
-                lastProblem = bucket
-            end
-            previous = bucket
+            bucket.ids[bucket.count], bucket.stackEnd = i,last
+            levels[level] = levels[level]+1
+            if level==1 or (level==2 and (not lastProblem or lastProblem.level==2)) then lastProblem=bucket end
+            i=last
         end
+        i=i+1
     end
     table.sort(buckets,function(a,b)
         if a.level ~= b.level then return a.level < b.level end
@@ -78,7 +137,8 @@ function G.build(w, lineAt, t)
         local b=buckets[j]
         local stamp = b.start or ("#" .. b.first)
         if b.last ~= b.first then stamp = stamp .. " → " .. (b.finish or ("#" .. b.last)) end
-        write(stamp .. "  ×" .. b.count .. "  " .. short(b.key))
+        local source = b.start and ("  #" .. b.first .. (b.first~=b.last and " → #" .. b.last or "")) or ""
+        write(stamp .. "  ×" .. b.count .. "  " .. short(b.key) .. source)
     end
     if #buckets > 8 then write(t("ui_watch_more",{count=tostring(#buckets-8)})) end
     if lastProblem then
@@ -115,7 +175,55 @@ function G.build(w, lineAt, t)
         end
     end
     w.groups = {version=w.total, gap=w.gap, status=status, text=table.concat(lines,"\n"),
-        count=#lines, clipped=clipped, repeated=repeated, levels=levels}
+        count=#lines, clipped=clipped, repeated=repeated, levels=levels, buckets=buckets}
     return w.groups
+end
+-- Reception time, not timestamps in untrusted log messages, defines the
+-- two sliding minutes. Initial screen rows cannot be dated and are excluded.
+function G.trend(w,stats,now,arrival,t)
+    local split,begin=now-60000,now-120000
+    local counts={{0,0,0},{0,0,0}}
+    local known,added,details=0,0,{}
+    local partial=begin<w.started or w.gap or w.changed or (w.droppedAt and w.droppedAt>begin)
+        or (w.delayedAt and w.delayedAt>begin) or now-(w.lastSample or now)>5000
+    for _,b in ipairs(stats.buckets) do
+        local old,current,first,last=0,0
+        for _,id in ipairs(b.ids) do
+            local time=arrival(w,id)
+            if id>(w.seed or 0) and time and time>begin and time<=now then
+                local bucket=time>split and 2 or 1
+                if b.level<=3 then counts[bucket][b.level]=counts[bucket][b.level]+1 end
+                if bucket==2 then current=current+1;known=known+1 else old=old+1 end
+                first,last=first or id,id
+            end
+        end
+        if first and b.level==1 then
+            if old==0 then added=added+1 end
+            local refs="#"..first..(last~=first and (" → #"..last) or "")
+            details[#details+1]={new=old==0,change=current-old,
+                text=string.format("%d → %d   %s  %s",old,current,refs,short(b.key))}
+        end
+    end
+    table.sort(details,function(a,b)
+        if a.new~=b.new then return a.new end
+        if a.change~=b.change then return a.change>b.change end
+        return a.text<b.text
+    end)
+    local lines={t("ui_watch_trend_window")}
+    if partial then lines[#lines+1]=t("ui_watch_trend_partial") end
+    for index,label in ipairs({"ERROR","WARN","INFO"}) do
+        local a,b=counts[1][index],counts[2][index]
+        lines[#lines+1]=string.format("%-5s  %d → %d   (%+d)",label,a,b,b-a)
+    end
+    if not partial then
+        lines[#lines+1]=t("ui_watch_trend_new",{count=tostring(added)})
+    end
+    if known==0 then lines[#lines+1]=t("ui_watch_trend_quiet")
+    elseif not partial and counts[2][1]<counts[1][1] then lines[#lines+1]=t("ui_watch_trend_down")
+    elseif not partial and counts[2][1]>counts[1][1] then lines[#lines+1]=t("ui_watch_trend_up") end
+    lines[#lines+1]=t("ui_watch_trend_health")
+    for i=1,math.min(8,#details) do lines[#lines+1]=details[i].text end
+    if #details>8 then lines[#lines+1]=t("ui_watch_more",{count=tostring(#details-8)}) end
+    return {text=table.concat(lines,"\n"),count=#lines,clipped=partial or #details>8}
 end
 return G

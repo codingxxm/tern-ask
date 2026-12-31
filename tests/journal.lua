@@ -153,5 +153,56 @@ tern.kv.set=function() error("disk full") end
 journal.completed(s,cx)
 assert(alerts==4 and not s.journalAuto and db.chats[1].version==priorVersion)
 tern.kv.set=put
+-- Direct export and a legacy saved report must not transfer a diagnosis
+-- between hosts, even when the user returns to the first target.
+s.rows={}
+journal.reset(s)
+s.target="fixture-a"
+ask("Database problem");answer("Root cause is pool exhaustion")
+s.target="fixture-b"
+ask("Cache status");answer("Cache healthy")
+s.target="fixture-a"
+ask("Check again");answer("Still checking")
+local function expectScoped()
+    assert(report:find("多个目标",1,true))
+    assert(report:find("fixture-a · Root cause is pool exhaustion",1,true))
+    assert(report:find("fixture-b · 暂无结论",1,true))
+    assert(report:find("fixture-a · 暂无结论",1,true))
+    assert(not report:find("fixture-b · Root cause",1,true))
+end
+action("export");expectScoped()
+action("save")
+assert(db.chats[1].host=="多个目标")
+db.chats[1].host="fixture-a"
+action("show",1)
+assert(s.journalView.selected.host=="多个目标")
+action("export");expectScoped()
+for _,count in ipairs({6,7,16}) do
+    journal.reset(s);s.rows={};s.target="fixture"
+    ask("Check service before and after")
+    for i=1,count do
+        command("echo step"..i)
+        if i==count or (count==16 and i<4) then
+            s.rows[#s.rows].exit=0;s.rows[#s.rows].status="done"
+        end
+    end
+    answer("Verification passed")
+    local function checkReport()
+        assert(report:find("echo step1 · ",1,true))
+        assert(report:find(count==16 and "echo step4 · error" or "echo step1 · error",1,true))
+        assert(report:find("echo step"..count.." · done · exit 0",1,true))
+        if count>6 then assert(report:find("已省略 "..(count-6).." 条命令",1,true))
+        else assert(not report:find("已省略",1,true)) end
+    end
+    action("export");checkReport()
+    action("save")
+    local turn=db.chats[1].turns[1]
+    assert(#turn.checks==6 and (turn.omitted or 0)==count-6)
+    action("show",1);action("export");checkReport()
+    local branch=action("branch",1)
+    assert(branch[1].omitted==turn.omitted)
+    s.rows={};journal.reset(s,branch)
+    action("export");checkReport()
+end
 db="corrupt";action("open");assert(alerts==5 and db=="corrupt")
 print("Local history opt-in, filtering, redaction, export, branching, deletion and expiry passed")

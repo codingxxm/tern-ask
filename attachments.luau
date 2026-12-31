@@ -25,7 +25,9 @@ end
 
 function M.screen(source)
     if not source.lines then return nil end
-    local text, clipped = remote.context(source.lines, source.line, 60, 8000)
+    local first = source.first or 1
+    if first > #source.lines then return nil end
+    local text, clipped = remote.context(source.lines, source.line, math.min(60, #source.lines-first+1), 8000)
     return snapshot("screen", text, clipped or (source.more or 0) > 0)
 end
 
@@ -73,7 +75,7 @@ local function lastCommand(pane, lines)
     return snapshot("last", text)
 end
 
-function M.read(cx, s, kind)
+function M.read(cx, s, kind, detect)
     if kind == "none" then return {kind = "none"} end
     local id = s.source.pane
     local pane = cx.session:pane(id)
@@ -83,7 +85,9 @@ function M.read(cx, s, kind)
     local data = cx.session:read(id, {scrollback = false, lines = 60, max_chars = 8000})
     if type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
     if kind == "last" then return lastCommand(pane, data.lines) end
-    return M.screen({lines = data.lines, line = remote.running(pane), more = data.more})
+    local running = remote.running(pane)
+    return M.screen({lines = data.lines, line = running, more = data.more,
+        first = detect and detect.scope(data.lines,running)})
 end
 
 return M

@@ -59,6 +59,30 @@ assert(src.request(s,cx,"/scroll",false) and has("current") and not has("interna
 s.routeEpoch=2
 src.action(s,cx,"srcconfirm")
 assert(not s.sourceReview and s.attachment.kind=="none")
+rows={}
+for i=1,2000 do rows[i]="INFO request-id-"..i end
+rows[1967]="ERROR Database timeout DB742"
+assert(src.request(s,cx,"/scroll errors",false) and has("DB742"))
+local snapshotReads=reads
+for i=2001,2020 do table.remove(rows,1);table.insert(rows,"INFO request-id-"..i) end
+assert(src.request(s,cx,"/scroll 1967-1967",false) and has("DB742") and reads==snapshotReads)
+src.action(s,cx,"srcscroll")
+assert(reads==snapshotReads+1 and has("1967  INFO request-id-1987"))
+src.action(s,cx,"srccancel")
+s.attachment=nil
+rows={}
+for i=1,800 do rows[i]=i%20==1 and ("ERROR Database "..i) or ("INFO row "..i) end
+assert(src.request(s,cx,"最开始的报错是什么？",false))
+assert(has("ERROR Database 1\n") and not has("INFO row 10\n"))
+src.action(s,cx,"srcnewer")
+assert(not has("INFO row 170\n") and has("ERROR Database"))
+src.action(s,cx,"srclatest")
+assert(has("ERROR Database 781") and not has("INFO row 790"))
+src.action(s,cx,"srcolder")
+assert(has("ERROR Database") and not has("INFO row 590\n"))
+src.action(s,cx,"srcearliest")
+assert(has("ERROR Database 1\n"))
+src.action(s,cx,"srccancel")
 print("Scrollback opt-in, local pagination, redaction, exceptions, literal search, range and stale review checks passed")
 -- Cross-terminal evidence is never implicit. Enumerating labels does not read outputs.
 local panes = package.loaded["./panes"]
@@ -120,5 +144,41 @@ src.action(s,cx,"srcread")
 src.action(s,cx,"srcconfirm")
 terminals[2].exited=0
 assert(src.request(s,cx,"inspect",false,s.attachRev) and s.attachment.kind=="none")
-assert(reads==before+6 and s.mode=="ssh" and s.target=="node-A")
+-- 6 snapshot reads plus 8 checks of live login identity for selected
+-- panes. No extra snapshots from the tab list, chooser, or unused panes.
+assert(reads==before+14 and s.mode=="ssh" and s.target=="node-A")
+terminals[2].exited=nil
+tabs[1].name="Apollo"
+tabs[2].name="Nginx"
+local joined="对比@Apollo和@Nginx的日志"
+assert(not src.request(s,cx,"分析 @Override 是什么意思",false))
+assert(src.request(s,cx,joined,false) and s.sourceReview.view.selected==2)
+src.action(s,cx,"srcread")
+src.action(s,cx,"srcconfirm")
+assert(s.attachment.tags[1].label=="Apollo" and s.attachment.tags[2].label=="Nginx")
+assert(not src.request(s,cx,joined,false,s.attachRev))
+src.action(s,cx,"srcdrop10")
+assert(#s.attachment.tags==1 and not s.attachment.text:find("instance-A"))
+assert(not src.request(s,cx,joined,false,s.attachRev))
+output[12]={"ops@another:/tmp$ date","other"}
+assert(src.request(s,cx,joined,false,s.attachRev) and s.attachment.kind=="none")
+tabs[2].name="Apollo"
+assert(src.request(s,cx,"对比@Apollo的日志",false) and s.sourceReview.view.selected==0)
+src.action(s,cx,"srcpick2")
+src.action(s,cx,"srcread")
+src.action(s,cx,"srcconfirm")
+assert(not src.request(s,cx,"对比@Apollo的日志",false,s.attachRev))
+src.action(s,cx,"srcdrop12")
+assert(s.attachment.kind=="none" and not s.sourceProof)
 print("Multi-pane explicit selection, @alias and @ID, preview, redaction, read-only and stale pane checks passed")
+
+-- Shared traces must span two explicitly selected pane bodies. A repeated
+-- trace in one pane or a forged [@id] label never creates another origin.
+local rows2={"[@10]","ERROR traceId=req-1234","traceId=req-1234","[@12] trace_id=forged-22",
+    "trace_id=forged-22","","[@12]","INFO ready",'{"traceId":"req-1234"}'}
+local e=src.evidence(rows2,{{id="10",first=2,last=5},{id="12",first=8,last=9}})
+assert(e.lineCount==9 and e.clues[1]==2 and #e.traces==1 and e.traces[1].id=="req-1234")
+assert(table.concat(e.traces[1].lines,",")=="2,9")
+assert(not src.evidence(rows2,nil).traces)
+assert(not src.evidence(rows2,{{id="10",first=2,last=9}}).traces)
+print("Cross-pane trace matching uses only selected frozen rows")

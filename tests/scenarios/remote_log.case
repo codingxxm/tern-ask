@@ -30,6 +30,23 @@ key Enter
 plugins expect "Simulated nested login"
 plugins expect "检测到登录环境变化"
 shot login-change
+type "check nested login"
+key Enter
+plugins expect "Isolated current host and read-only conversation"
+click "[data-id='main.receiptq5']"
+plugins expect "next · 窗格"
+shot isolated
+type "/watch alert auto error"
+key Enter
+plugins expect "匹配后向模型发送一次脱敏片段"
+type "switch account only"
+key Enter
+plugins expect "Changed account on same node"
+plugins expect "检测到登录环境变化"
+type "check separate account"
+key Enter
+plugins expect "New user isolated on same node"
+shot account
 click 120 420
 expect-gone "ternask_"
 expect-gone "blocked-write"

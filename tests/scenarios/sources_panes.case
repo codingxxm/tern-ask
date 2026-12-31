@@ -2,10 +2,10 @@
 size 1640 870 1
 locale zh-CN
 ready
-run "clear; echo stream-A; echo password=private-A" done
+run "clear; echo stream-A traceId=trace824; echo password=private-A" done
 split right
 ready
-run "clear; echo stream-B; echo password=private-B" done
+run "clear; echo stream-B traceId=trace824; echo password=private-B" done
 key Meta+Enter
 plugins expect "本地后台执行"
 click "[data-id='dock.composer.attachments.picker']"
@@ -28,6 +28,13 @@ plugins expect "@ 多终端"
 type "compare panes"
 key Enter
 plugins expect "Verified two panes 1"
+plugins expect "查看引用"
+click "[data-id='main.evidenceq1']"
+plugins expect "跨窗格追踪"
+plugins expect "traceId=trace824"
+shot trace
+click "[data-id='main.collapseq1']"
+wait 160
 plugins expect "本地后台执行"
 type "normal turn"
 key Enter
@@ -45,3 +52,23 @@ plugins expect "预览"
 type "!omit these sources"
 key Enter
 plugins expect "Private evidence stayed read-only"
+type "解释 @Override 的用途"
+key Enter
+plugins expect "Answer 4 in local"
+type "/panes"
+key Enter
+plugins expect "多终端对比"
+click "[data-id='dock.composer.attachments.srcpick1']"
+plugins expect "已选 1/4"
+click "[data-id='dock.composer.attachments.srcpick2']"
+plugins expect "已选 2/4"
+click "[data-id='dock.composer.attachments.srcread']"
+plugins expect "仅本轮附加"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "@ 多终端"
+click "[data-id='dock.composer.attachments.pane1']"
+wait 220
+shot tags
+type "compare remaining"
+key Enter
+plugins expect "Only retained pane was shared"

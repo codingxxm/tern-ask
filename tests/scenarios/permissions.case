@@ -1,0 +1,30 @@
+size 1290 760 1
+locale en
+ready
+run "echo sample-output" done
+key Meta+Enter
+plugins expect "Recent screen"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Sharing & permissions"
+click "[data-id='dock.composer.attachments.permissions']"
+plugins expect "Directory · On"
+click "[data-id='dock.composer.attachments.permdir']"
+plugins expect "Directory · Off"
+click "[data-id='dock.composer.attachments.permsel']"
+plugins expect "Auto selection · Off"
+shot permissions
+key Escape
+type "inspect"
+key Enter
+plugins expect "Attached screen sample=True dir=False"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Sharing & permissions"
+click "[data-id='dock.composer.attachments.permissions']"
+plugins expect "Directory · Off"
+click "[data-id='dock.composer.attachments.permexec']"
+plugins expect "Read-only · commands disabled"
+key Escape
+type "attempt while busy"
+key Enter
+plugins expect "Rejected unavailable tool"
+shot disabled

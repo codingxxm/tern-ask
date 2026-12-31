@@ -1,0 +1,22 @@
+size 1410 840 1
+locale en
+ready
+run @stream-directory@ done
+run "printf '%s\\n' '01:00:01 ERROR request failed' 'Caused by: java.net.UnknownHostException: db' '   at core.Dns.resolve(A.java:42)' '01:00:02 ERROR request failed' 'Caused by: java.net.SocketTimeoutException: timeout' '   at core.Db.query(B.java:44)' > stream.log && clear" done
+run "tail -f stream.log"
+wait 400
+key Meta+Enter
+plugins expect "Read-only"
+type "/watch"
+key Enter
+plugins expect "Watching"
+click "[data-id='dock.watch.observe.summary']"
+plugins expect "UnknownHostException"
+plugins expect "SocketTimeoutException"
+plugins expect "ERROR 2"
+plugins expect "0 duplicate rows"
+shot causes
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished

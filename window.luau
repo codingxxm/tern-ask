@@ -35,10 +35,17 @@ local function snapshot(cx, id, withHistory)
         history = (hist and type(hist.lines) == "table") and hist.lines or data.lines
     end
     local running = type(pane.running) == "table" and pane.running or {}
+    local first, identity, waiting = detect.scope(data.lines, remote.running(pane))
+    if pane.at_prompt and not pane.busy and remote.running(pane) == "" then waiting = false end
+    if not identity and not waiting and history and (pane.kind == "agent" or remote.running(pane) ~= "") then
+        local _, recent, unresolved = detect.scope(history, remote.running(pane))
+        identity, waiting = recent, unresolved
+    end
     return {
         kind = pane.kind, program = pane.program, promptReady = pane.at_prompt == true, busy = pane.busy == true,
         pane = id, cwd = pane.cwd, line = remote.running(pane), ms = running.ms or 0,
-        surface = data.surface == true, more = data.more,
+        surface = data.surface == true, more = data.more, first = first,
+        identity = identity, waiting = waiting,
         prompt = data.lines[#data.lines] or "", lines = data.lines, history = history,
     }
 end
@@ -97,8 +104,15 @@ local function canRestrict(s)
         and s.detected.autoMode == "ssh" and s.probeHost ~= nil)
 end
 
+local function endProgress(s)
+    if s.progressClient then s.progressClient:stop(); s.progressClient=nil end
+    if s.progressTimer then s.progressTimer:cancel(); s.progressTimer=nil end
+end
+
 local function stop(s, retry)
-    if not retry or s.mode ~= "chat" then s.journalCarry = nil end
+    if not retry or s.mode ~= "chat" then journal.discardCarry(s) end
+    endProgress(s)
+    s.followToken=nil
     s.journalPending, s.journalView = nil, nil
     s.auto, s.restricted, s.offer = false, false, nil
     if s.client then s.client:stop(); s.client = nil end
@@ -181,7 +195,7 @@ local function trimRows(s)
         local r = s.rows[i].receipt
         if r and r.text then
             total = total + #r.text
-            if total > 98304 then r.text, r.expired = nil, true end
+            if total > 98304 then r.text, r.evidence, r.tags, r.expired = nil, nil, nil, true end
         end
     end
 end
@@ -209,7 +223,7 @@ local function checkInput(s, cx, now)
     -- is available. A deliberately chosen background target stays independent.
     local autoSSH = s.mode == "ssh" and s.preference == "auto" and not s.manualDest
         and (s.source.kind == "agent" or s.source.line ~= "" or s.source.busy)
-    markReadOnly(s, monitor.active(s) or s.sourceBusy or ((s.mode == "terminal" or autoSSH) and not writable(s, cx, now)))
+    markReadOnly(s, s.noExecution or s.awaitingHost or monitor.active(s) or s.sourceBusy or ((s.mode == "terminal" or autoSSH) and not writable(s, cx, now)))
 end
 
 -- A terminal fill is a handoff to an idle local shell, never execution.
@@ -294,7 +308,11 @@ local function paint(s, cx)
     cx.hosts:send("local", {
         op = "view", token = s.token, rows = s.rows, phase = s.phase,
         monitor = monitor.view(s),
+        privacy = {off=s.screenOff==true, noSelection=s.noSelection, noDirectory=s.noDirectory,
+            noExecution=s.noExecution, autoWatch=s.monitor and s.monitor.rule and s.monitor.rule.auto==true},
         zoomed = s.zoomed, checking = s.checking, reset = s.reset,
+        followToken=s.followToken, progressPending=s.progressClient~=nil,
+        followReady=s.phase=="idle" and s.followReady or nil,
         journal = s.phase == "idle" and not s.checking and s.journalView or nil,
         journalAuto = s.journalAuto,
         attachment = s.phase == "idle" and attachments.view(s) or nil,
@@ -335,6 +353,7 @@ end
 
 local function setAttachment(s, cx, value)
     sources.clear(s)
+    if not value or value.kind~="files" then s.documents=nil end
     s.attachment, s.attachRev = value, (s.attachRev or 0) + 1
     paint(s, cx)
 end
@@ -343,6 +362,7 @@ end
 -- a target changes. A live preview can simply be invalidated.
 local function discardAttachment(s)
     sources.clear(s)
+    s.documents=nil
     local a = s.attachment
     if not a or a.kind == "none" then return end
     s.attachment = nil
@@ -352,9 +372,35 @@ end
 
 -- Call while the original terminal still has focus on a repeated shortcut.
 local function stageSelection(s, cx)
-    if s.phase ~= "idle" or (s.manualDest and s.screenOff) then return end
+    -- Capture before focus moves, even while an idle-shell refresh is
+    -- pending. Submission is blocked until inspection; rebinding discards it.
+    if s.phase ~= "idle" or s.screenOff or s.noSelection or s.sourceReview
+        or s.journalView or (s.attachment and s.attachment.kind~="live") then return end
     local selected = attachments.selection(cx, s.source.pane)
     if selected then setAttachment(s, cx, selected) end
+end
+
+local function documentChange(s,cx,op,value)
+    if s.phase~="idle" or not s.modeTicket or s.checking or s.journalView or s.sourceReview
+        or cx.session:focused()~=s.chat then return paint(s,cx) end
+    local a,err=require("./documents").change(s,op,value or "",tern.fs)
+    if not a then cx:toast("warning",t(err));return paint(s,cx) end
+    setAttachment(s,cx,a)
+end
+
+-- Route only explicit local drops while the Ask pane has focus. The
+-- window route has a short time budget, so read the file on the next tick.
+if tern.route and tern.route.open then
+    tern.route.open(function(req,cx)
+        if req.origin~="drop" or req.host~="local" then return end
+        local s=chats[cx.session:focused()]
+        if not s or s.phase~="idle" or s.checking or s.journalView or s.sourceReview then return end
+        local ticket=s.modeTicket
+        tern.timer(0,function(n)
+            if n and not s.dead and ticket and s.modeTicket==ticket then documentChange(s,n,"file",req.path) end
+        end)
+        return {handled=true}
+    end)
 end
 
 local function chooseAttachment(s, cx, event)
@@ -367,6 +413,24 @@ local function chooseAttachment(s, cx, event)
         if event.rev == (s.attachRev or 0) then sources.action(s,cx,event.value) end
         return paint(s,cx)
     end
+    if type(event.value)=="string" and event.value:sub(1,4)=="perm" then
+        if event.rev ~= (s.attachRev or 0) then return paint(s,cx) end
+        if event.value=="permdir" and not s.screenOff then
+            s.noDirectory=not s.noDirectory
+        elseif event.value=="permsel" and not s.screenOff then
+            s.noSelection=not s.noSelection
+            if s.noSelection and s.attachment and s.attachment.kind=="selection" then
+                s.attachment={kind="none"}
+            end
+        elseif event.value=="permexec" then
+            s.noExecution=not s.noExecution
+            checkInput(s,cx)
+        elseif event.value=="permwatch" then
+            monitor.private(s)
+        else return paint(s,cx) end
+        s.attachRev=(s.attachRev or 0)+1
+        return paint(s,cx)
+    end
     if event.value == "live" or event.value == "off" then
         s.screenOff = event.value == "off"
         if s.screenOff then monitor.private(s) end
@@ -374,7 +438,7 @@ local function chooseAttachment(s, cx, event)
     end
     local preview = event.value == "preview"
     if preview and attachments.view(s).kind ~= "live" then return paint(s, cx) end
-    local value = attachments.read(cx, s, preview and "screen" or event.value)
+    local value = attachments.read(cx, s, preview and "screen" or event.value, detect)
     if not value then
         cx:toast("warning", t("ui_attachment_missing"))
         paint(s, cx)
@@ -426,6 +490,7 @@ end
 
 local function finishTool(s, cx, status, message, code)
     local call = s.call
+    endProgress(s)
     s.phase, s.call = "working", nil
     if call.start then call.row.took = math.max(0, math.floor(tern.now() - call.start)) end
     call.row.status, call.row.output, call.row.exit = status, message, code
@@ -686,7 +751,7 @@ local function switchMode(s, cx, event)
     end
     local wasAuto, prevMode = s.auto or s.restricted, s.mode
     s.preference = value
-    s.journalPending, s.journalCarry = nil, nil
+    journal.discardCarry(s)
     s.channelError = false
     applyRoute(s, true)
     checkInput(s, cx)
@@ -869,6 +934,7 @@ local function callbacks(s)
             end
             if s.timeout then s.timeout:cancel(); s.timeout = nil end
             s.phase = "idle"
+            s.followReady=not (s.interrupted or s.cancelled or s.checking)
             journal.completed(s, cx)
             paint(s, cx)
         end,
@@ -914,13 +980,40 @@ local function refreshContext(s, prompt, q)
 end
 
 local function recheckAuto(s, now)
-    local curId = detect.promptIdentity(now.prompt)
+    local curId = now.identity
     local curHost = curId and curId.normalized or nil
+    local prior = s.source.identity
+    local changed = curId and prior and (prior.host ~= curId.host or prior.user ~= curId.user)
+    if now.waiting or (s.awaitingHost and not curId) then
+        if not s.awaitingHost then
+            if s.client then s.client:stop(); s.client = nil end
+            journal.discardCarry(s)
+            table.insert(s.rows, {kind="notice", text=t("ui_sources_waiting")})
+            trimRows(s)
+        end
+        s.awaitingHost, s.promptHost = true, nil
+        return true
+    end
+    if curId then s.source.identity = curId end
+    if s.awaitingHost or changed then
+        if s.client then s.client:stop(); s.client = nil end
+        s.awaitingHost=nil
+        journal.discardCarry(s)
+        s.auto, s.restricted, s.offer, s.terminalApproved = false, false, nil, false
+        s.overrides = {}
+        if s.mode ~= "ssh" or s.preference ~= "auto" then
+            s.promptHost = curHost
+            if s.mode == "terminal" then s.target = curHost end
+            table.insert(s.rows, {kind="notice", text=t("target_reset")})
+            trimRows(s)
+            return true
+        end
+    end
     if s.preference == "auto" and s.mode == "ssh" and s.detected and s.detected.canTerminal then
         local baseHost = s.destination and s.destination.host
         local hist = detect.inspectHistory(now.history, s.source.line, now.prompt, baseHost)
         local shift = s.promptHost and curHost and curHost ~= s.promptHost
-        if hist.kind or shift then
+        if hist.kind or shift or changed then
             local reason = hist.kind and ("reason_" .. hist.kind) or "reason_prompt_mismatch"
             s.detected.autoMode = "terminal"
             s.detected.reason = reason
@@ -959,7 +1052,7 @@ end
 -- terminal on expansion. Only count a delta when the two grids overlap.
 local function receipt(s, data, chosen, private)
     local text = data.screen
-    local r = {at=os.date("%H:%M:%S"), source=data.screenSource == "panes" and t("ui_sources_panes") or sourceLabel(s), kind=data.screenSource,
+    local r = {at=os.date("%H:%M:%S"), source=data.screenSource=="files" and t("ui_files") or data.screenSource == "panes" and t("ui_sources_panes") or sourceLabel(s), kind=data.screenSource,
         target=data.mode ~= "chat" and s.target or nil, mode=data.mode,
         dir=data.context and data.context.dir, text=text, private=private == true,
         clipped=chosen and chosen.clipped}
@@ -970,6 +1063,9 @@ local function receipt(s, data, chosen, private)
         if line:find(t("hidden"), 1, true) then hidden = hidden + 1 end
     end
     r.count, r.hidden = #lines, hidden
+    r.tags = chosen and chosen.tags
+    r.evidence = sources.evidence(lines,r.kind=="panes" and r.tags or nil)
+    data.evidence = r.evidence
     if r.kind == "screen" then
         for i = #s.rows, 1, -1 do
             local last = s.rows[i].receipt
@@ -991,8 +1087,52 @@ local function receipt(s, data, chosen, private)
     return r
 end
 
-local function submit(s, text, cx, attachRev, explainOnly)
-    if s.phase ~= "idle" then return end
+-- A second, tool-free model request can inspect the current command's
+-- bounded, redacted output. It cannot mutate the active turn or its journal.
+local function progress(s,ev,cx)
+    local call=s.call
+    if s.phase~="running" or not call or call.ticket~=ev.ticket or s.checking
+        or not current(s,cx) or s.progressClient or cx.session:focused()~=s.chat then return end
+    local q=remote.trim(ev.text or "")
+    if remote.largeText(q) then return cx:toast("warning",t("ui_wait_file")) end
+    local omit=s.screenOff or s.turnPrivate or q:sub(1,1)=="!"
+    if q:sub(1,1)=="!" then q=remote.trim(q:sub(2)) end
+    if q=="" then q=t("ui_progress_question") end
+    local data={mode="chat",terminalBusy=true,question=q,elapsedSeconds=call.elapsed or 0,progressCheck=true}
+    if not omit then
+        local lines={}
+        for line in ((call.row.output or "").."\n"):gmatch("(.-)\n") do table.insert(lines,line) end
+        data.screen=remote.context(lines,"",32,4096)
+        data.screenSource="command"
+    end
+    local answer,client=""
+    local function finish(msg,n)
+        if s.dead or s.call~=call or not client or s.progressClient~=client then return end
+        endProgress(s)
+        if not n then return end
+        table.insert(s.rows,{kind="notice",text=t("ui_progress").." · "..q.."\n"..(msg or t("ui_watch_failed"))})
+        trimRows(s)
+        paint(s,n)
+    end
+    local ok
+    ok,client=pcall(rpc.start,{
+        text=function(delta) if #answer+#delta<=4096 then answer=answer..delta end end,
+        done=function(n) finish(answer~="" and answer or nil,n) end,
+        error=function(_,n) finish(nil,n) end, cancel=function(_,n) finish(nil,n) end,
+        tool=function(_,_,n) finish(nil,n) end,
+    },cx.settings:get("carly.model"),"chat",true)
+    if not ok or not client then return cx:toast("warning",t("ui_watch_failed")) end
+    s.progressClient=client
+    s.progressTimer=tern.timer(30000,function(n) finish(nil,n) end)
+    if not client:prompt("Terminal question (JSON)\n"..tern.json.encode(data),true) then finish(nil,cx) end
+    paint(s,cx)
+end
+
+local function submit(s, text, cx, attachRev, explainOnly, followToken)
+    if s.phase ~= "idle" then
+        if followToken then paint(s,cx) end
+        return
+    end
     if s.checking then return paint(s, cx) end
     dismiss(s, cx)
     local q = remote.trim(text)
@@ -1000,9 +1140,26 @@ local function submit(s, text, cx, attachRev, explainOnly)
     local skipHistory = private
     if private then q = remote.trim(q:sub(2)) end
     if q == "" then paint(s, cx); return end
+    local command,value=q:match("^/([^%s]+)%s*(.*)$")
+    if command=="file" or command=="range" or command=="diff" then
+        if private or followToken or attachRev~=(s.attachRev or 0) then
+            cx:toast("warning",t("ui_file_help"))
+            return paint(s,cx)
+        end
+        return documentChange(s,cx,command,value)
+    end
+    if followToken then
+        -- Never carry a queued request over a login change, a changed source
+        -- or an interrupt. Queued text never runs local slash commands.
+        if followToken~=s.followToken or not s.followReady or q:sub(1,1)=="/" or remote.largeText(q)
+            or attachRev~=(s.attachRev or 0) or not current(s,cx) then
+            cx:toast("warning",t("ui_follow_changed"))
+            return paint(s,cx)
+        end
+    end
     local guard = evidenceOnly(s) or (attachRev ~= nil and attachRev ~= (s.attachRev or 0))
-    if monitor.handle(s,cx,q,monitorRefresh,private) then return end
-    if sources.request(s,cx,q,private,attachRev) then return paint(s,cx) end
+    if not followToken and monitor.handle(s,cx,q,monitorRefresh,private) then return end
+    if not followToken and sources.request(s,cx,q,private,attachRev) then return paint(s,cx) end
     local now = snapshot(cx, s.source.pane, true)
     if now and (now.kind ~= s.source.kind or (not s.sourceBusy and not current(s, cx))) then now = nil end
     if not now then halt(s, cx, t("chat_offline"), true); return end
@@ -1045,12 +1202,17 @@ local function submit(s, text, cx, attachRev, explainOnly)
     local isDirectory = control == "/cwd" or control == "/context"
     local approvedEvidence = not private and sources.restricted(s.attachment)
     local oldMode, oldTarget = s.mode, s.target
-    if not s.sourceBusy then recheckAuto(s, now) end
+    local changed = recheckAuto(s, now)
     checkInput(s, cx, now)
-    if oldMode ~= s.mode or oldTarget ~= s.target then
+    if changed or oldMode ~= s.mode or oldTarget ~= s.target then
         discardAttachment(s)
         monitor.clear(s,cx)
         checkInput(s, cx, now)
+    end
+    if followToken and (changed or s.followToken~=followToken or oldMode~=s.mode or oldTarget~=s.target
+        or s.awaitingHost or s.checking or attachRev~=(s.attachRev or 0)) then
+        cx:toast("warning",t("ui_follow_changed"))
+        return paint(s,cx)
     end
     if isDirectory then
         if s.readOnly or (s.mode ~= "local" and s.mode ~= "ssh") then
@@ -1067,7 +1229,7 @@ local function submit(s, text, cx, attachRev, explainOnly)
         return paint(s,cx)
     end
     -- A late host event must not attach a newly staged, unseen selection.
-    private = private or attachment.kind == "none" or attachment.kind == "off"
+    private = private or s.awaitingHost or attachment.kind == "none" or attachment.kind == "off"
         or (attachRev ~= nil and attachRev ~= (s.attachRev or 0))
     -- Discard scrollback history immediately; never send it to the model.
     now.history = nil
@@ -1080,7 +1242,7 @@ local function submit(s, text, cx, attachRev, explainOnly)
         refreshContext(s, now.prompt, "")
         local ctx = s.context
         data.context = {hasDirectory = ctx.dir ~= nil}
-        if not private and ctx.dir and remote.context({ctx.dir}, "") == ctx.dir
+        if not private and not s.screenOff and not s.noDirectory and ctx.dir and remote.context({ctx.dir}, "") == ctx.dir
             and remote.context({now.prompt}, "") == now.prompt then
             data.context.dir = ctx.dir
         end
@@ -1096,6 +1258,7 @@ local function submit(s, text, cx, attachRev, explainOnly)
         end
     end
     sources.clear(s)
+    s.documents=nil
     s.attachment, s.attachRev = nil, (s.attachRev or 0) + 1
     if not s.client then
         -- A local viewer opened mid-command is temporarily read-only. Keep
@@ -1105,6 +1268,7 @@ local function submit(s, text, cx, attachRev, explainOnly)
         if not ok then halt(s, cx, t("chat_start")); return end
         s.client = client
     end
+    s.followToken, s.followReady, s.turnPrivate=nonce(),false,private
     s.failed, s.cancelled = false, false
     s.phase, s.offer, s.modeTicket, s.invalid, s.interrupted, s.channelError = "working", nil, nil, 0, false, false
     s.turnNumber = (s.turnNumber or 0) + 1
@@ -1165,6 +1329,7 @@ local function resetChat(s, cx, branch)
     dismiss(s, cx)
     stop(s)
     s.rows, s.reset, s.modeTicket = tern.json.array({}), nonce(), nil
+    s.documents=nil
     s.attachment, s.terminalApproved, s.channelError = nil, false, false
     journal.reset(s, branch)
     if branch then
@@ -1187,7 +1352,14 @@ listen = function(s, cx)
                 return
             end
             if event.op == "ask" then
-                submit(s, event.text, n, event.attachRev)
+                submit(s, event.text, n, event.attachRev, nil, event.followToken)
+            elseif event.op=="document" then
+                if event.ticket==s.modeTicket and event.rev==(s.attachRev or 0)
+                    and (event.action=="drop" or event.action=="diff" or event.action=="paste" or event.action=="file") then
+                    documentChange(s,n,event.action,event.value)
+                else paint(s,n) end
+            elseif event.op=="progress" then
+                progress(s,event,n)
             elseif event.op == "diagnose" then
                 diagnose(s, n, event)
             elseif event.op == "watch" then
@@ -1206,17 +1378,32 @@ listen = function(s, cx)
                 if event.op == "end_chat" then return close(s, n) end
                 resetChat(s, n)
             elseif event.op == "journal" then
-                local branch
+                local branch, planPrompt
                 if s.phase == "idle" and s.modeTicket and event.ticket == s.modeTicket
                     and n.session:focused() == s.chat then
                     -- History navigation must not invalidate a staged /scroll or
                     -- @pane snapshot. Scope stale clicks to the history view.
                     if event.revision == (s.journalView and s.journalView.revision) then
-                        branch = journal.action(s, event, n)
+                        branch, planPrompt = journal.action(s, event, n)
                         if s.journalView then s.journalView.revision = nonce() end
                     end
                 end
-                if branch then resetChat(s, n, branch) else paint(s, n) end
+                if planPrompt then
+                    -- Templates carry instructions only. Never inherit a grant
+                    -- from an earlier unrelated command, even in this chat.
+                    s.auto, s.restricted, s.offer, s.terminalApproved = false, false, nil, false
+                    local now = snapshot(n, s.source.pane, true)
+                    local oldMode, oldTarget = s.mode, s.target
+                    if not now or recheckAuto(s, now)
+                        or oldMode ~= s.mode or oldTarget ~= s.target then
+                        discardAttachment(s)
+                        monitor.clear(s,n)
+                        n:toast("warning",t("ui_plan_stale"))
+                        paint(s,n)
+                    else
+                        submit(s, planPrompt, n, s.attachRev)
+                    end
+                elseif branch then resetChat(s, n, branch) else paint(s, n) end
             elseif event.op == "layout" then
                 syncLayout(s, n, event.value)
             elseif event.op == "mode" then
@@ -1264,6 +1451,7 @@ local function inspectRoute(cx, source, done)
             if profile and profile.jump and plan.reason == "reason_ssh_direct" then
                 plan.reason = "reason_ssh_managed_jump"
             end
+            if source.identity and not source.waiting then plan.promptHost = source.identity.normalized end
             plan.profile = profile
             plan.probeHost = probe and probe.ok and probe.host or nil
             done(freshCx, plan)
@@ -1350,7 +1538,10 @@ end
 -- immediately, but wait for the final prompt before classifying the new target.
 local function sourceChanged(s, cx, started, finishedLine)
     if s.dead or s.phase == "lost" then return end
-    s.journalPending, s.journalCarry = nil, nil
+    -- Keep pending history until inspection below proves a target change.
+    -- stop() clears it when rebinding, while same-shell commands keep it.
+    endProgress(s)
+    s.followToken=nil
     dismiss(s, cx)
     s.ignoredFailure, s.failure = nil, nil
     sources.clear(s)
@@ -1406,6 +1597,7 @@ local function sourceChanged(s, cx, started, finishedLine)
             elseif s.source.cwd ~= src.cwd then
                 s.overrides = {}
             end
+            s.awaitingHost = nil
             s.source, s.detected, s.promptHost = src, plan, plan.promptHost
             s.launchProfile, s.probeHost = plan.profile, plan.probeHost
             if plan.profile and plan.profile.policy == "chat" then s.preference = "chat" end

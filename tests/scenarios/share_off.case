@@ -1,0 +1,29 @@
+size 1280 720 1
+locale en
+ready
+run "echo sample-output" done
+key Meta+Enter
+plugins expect "Recent screen"
+click "[data-id='dock.composer.attachments.remove']"
+plugins expect "Terminal sharing off"
+key Escape
+wait 300
+ready
+down 12 79
+move 120 79
+up 120 79
+key Meta+Enter
+plugins expect "Terminal sharing off"
+type "inspect"
+key Enter
+plugins expect "Attached none sample=False dir=False"
+shot recalled
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Selection"
+click "[data-id='dock.composer.attachments.screen']"
+plugins expect "Preview"
+type "inspect"
+key Enter
+plugins expect "Attached screen sample=True dir=False"
+plugins expect "Terminal sharing off"
+shot explicit

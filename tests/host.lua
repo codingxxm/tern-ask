@@ -108,6 +108,28 @@ local function view(phase, auto, ticket, progress)
     return actions, table.concat(labels, " "), nodes
 end
 
+-- Clickable evidence resolves against the exact immutable receipt. Bogus
+-- and redacted citations never become clickable or read a live terminal.
+do
+    local r={at="10:11:12",source="node-b",kind="screen",mode="chat",count=4,hidden=1,
+        text="before\nERROR E421\nafter\n[已隐藏]",evidence={lineCount=4,clues={2}}}
+    local opts={rows={{kind="user",text="why?",key="q8",receipt=r},
+        {kind="text",text="Need to retry [L2] [L99999] [L4]"}}}
+    local buttons,label=view("idle",false,nil,opts)
+    assert(buttons.evidence)
+    buttons.evidence()
+    local _,text,details=view("idle",false,nil,opts)
+    assert(text:find("node-b",1,true) and text:find("10:11:12",1,true))
+    assert(details.code.text:find("▸ L2  ERROR E421",1,true))
+    assert(not details.code.text:find("L99999",1,true))
+    buttons.evidence()
+    r.evidence.clues=nil
+    opts.rows[2].text="Unsupported [L99999] [L4]"
+    assert(not view("idle",false,nil,opts).evidence)
+    r.expired,r.text=true,nil
+    assert(not view("idle",false,nil,opts).evidence)
+end
+
 assert(not view("idle", false).enable_session)
 -- Folding and clear confirmation are local UI state. A stale confirmation
 -- must never clear the monitor. A triggered alert opens the panel again.
@@ -502,3 +524,38 @@ expect("interrupt", "t-run")
 chat.unmount(s2)
 
 print("Ask layout, modes, targets, command previews, output folding, approvals, timers, interrupts and stale input checks passed")
+
+do
+    local state=chat.init(cx,{"paste-test"})
+    state.phase,state.modeTicket,state.attachRev="idle","doc",3
+    local txt=string.rep("INFO line\n",20)
+    chat.key(state,{name="paste",text=txt})
+    assert(state.draft=="" and #state.queue==1 and state.queue[1].op=="document")
+    assert(state.queue[1].action=="paste" and state.queue[1].value==txt)
+    state.switching=false
+    chat.event(state,{id="dock.composer.draft",ev="edit",text=txt,from=0,to=0,len=0,cursor=0},cx)
+    assert(#state.queue==2 and state.queue[2].action=="paste")
+    state.switching=false
+    chat.key(state,{name="paste",text="file:///tmp/Example%20Name.log"})
+    assert(state.queue[3].action=="file" and state.queue[3].value=="/tmp/Example Name.log")
+end
+
+do
+    local warnings=0
+    local c={render=function()end,frame=function()end,toast=function()warnings=warnings+1 end}
+    local state=chat.init(c,{"busy-paste"})
+    state.phase,state.followToken,state.ticket="running","turn","busy"
+    local text=string.rep("ERROR password=fixture\n",10)
+    chat.key(state,{name="paste",text=text})
+    chat.event(state,{id="dock.composer.draft",ev="send",text=text},c)
+    assert(state.draft=="" and not state.nextTurn and #state.queue==0 and warnings==2)
+    state.phase,state.modeTicket="idle","test"
+    chat.key(state,{name="paste",text="/file /logs/a.yml"})
+    assert(#state.queue==0 and state.draft=="/file /logs/a.yml")
+    state.draft,state.cursor="",0
+    chat.key(state,{name="paste",text="/logs/a%23b.yml"})
+    assert(state.queue[1].value=="/logs/a%23b.yml")
+    state.switching=false
+    chat.key(state,{name="paste",text="file:///logs/file%00a.log"})
+    assert(#state.queue==1 and warnings==3)
+end

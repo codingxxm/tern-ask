@@ -34,12 +34,18 @@ plugins expect "Start a new chat"
 click "[data-id='dock.history.confirm.confirm']"
 plugins expect "History branch"
 plugins expect "Terminal sharing off"
+# A foreground command in the same shell must not drop the restored context.
+focus left
+run "pwd" done
+wait 600
+focus right
 type "history simulated failure"
 key Enter
 plugins expect "The model request failed"
 type "history branch check"
 key Enter
 plugins expect "Restored a single read-only summary"
+plugins expect "History turns · 1"
 click "[data-id='dock.composer.bar.conversations']"
 plugins expect "Local history"
 click "[data-id='dock.composer.chats.history_open']"

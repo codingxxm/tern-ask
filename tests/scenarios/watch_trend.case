@@ -1,0 +1,33 @@
+# The seed screen is not a minute of history. Missing samples cannot prove recovery.
+size 1340 820 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-stream-sample-one > stream.log && clear" done
+run "tail -f stream.log"
+wait 400
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch"
+key Enter
+plugins expect "观察中"
+type "analyze this log"
+key Enter
+plugins expect "Received first sample"
+plugins expect "ERROR 1"
+click "[data-id='dock.watch.observe.summary']"
+plugins expect "趋势"
+click "[data-id='dock.watch.observe.trend']"
+plugins expect "样本不足两分钟"
+plugins expect "ERROR stream-sample-two"
+plugins expect "无法确认服务已恢复"
+shot trend
+click "[data-id='dock.watch.observe.report']"
+plugins expect "观察选段"
+type "inspect"
+key Enter
+plugins expect "Attached watch sample=False dir=False"
+click 120 420
+expect-gone "ternask_"
+key Control+c
+finished

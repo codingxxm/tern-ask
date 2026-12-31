@@ -496,4 +496,33 @@ function M.classify(input)
     }
 end
 
+-- Resolve the last visible login boundary even when a foreground tail
+-- has scrolled the active prompt away from the bottom of the terminal.
+-- Never use this heuristic to grant permission or choose an SSH destination.
+function M.scope(lines, running)
+    local first, active, waiting = 1, nil, false
+    for i, raw in ipairs(lines) do
+        local line = trim(stripAnsi(raw))
+        local id = M.promptIdentity(line)
+        if id then
+            if waiting or (active and (active.host ~= id.host or active.user ~= id.user)) then first = i end
+            active, waiting = id, false
+        end
+        local entry = M.extractPromptCommand(line)
+        local cmd = entry and entry.cmd or line
+        local login = cmd:match("^ssh%s") or cmd:match("^/usr/bin/ssh%s") or cmd:match("^tern%s+ssh%s")
+            or cmd:match("^ssh%.exe%s") or cmd:match("^mosh%s") or (entry and M.isContainerCommand(cmd))
+        if login and cmd == running and first == 1 then
+            first, active, waiting = i + 1, nil, false
+        elseif login or line:lower():match("^welcome to jumpserver") or line:match("^JumpServer%s+[Ww]elcome")
+            or line:match("^SSH资源") or line:match("^Opt>") or line:match("^Last login:")
+            or line:match("^Connection to .+ closed") or cmd == "exit" or cmd == "logout" then
+            first, active, waiting = i + 1, nil, true
+        elseif waiting or (running and running ~= "" and cmd == running) then
+            first = i + 1
+        end
+    end
+    return first, active, waiting
+end
+
 return M

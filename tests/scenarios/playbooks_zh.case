@@ -1,0 +1,24 @@
+size 1250 740 1
+locale zh-CN
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "排障模板"
+click "[data-id='dock.composer.chats.history_templates']"
+plugins expect "Apollo 启动失败"
+shot catalog
+click "[data-id='dock.history.plans.create']"
+plugins expect "编辑排障步骤"
+type "数据库检查"
+key Shift+Enter
+type "检查连接池占用"
+click "[data-id='dock.history.edit.store']"
+plugins expect "已保存到本机"
+plugins expect "数据库检查"
+plugins expect "检查连接池占用"
+shot local
+key Escape
+plugins expect "本机 · 1 步"
+key Escape
+plugins expect "本地后台执行"

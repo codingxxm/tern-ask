@@ -1,0 +1,24 @@
+# A bad rule must leave the stopped watch and staged sample unchanged.
+size 1350 820 1
+locale en
+ready
+run "echo sample-output" done
+key Meta+Enter
+plugins expect "Local background"
+type "/watch"
+key Enter
+plugins expect "Watching"
+type "/watch stop"
+key Enter
+plugins expect "Stopped"
+type "/watch attach"
+key Enter
+plugins expect "Watch sample"
+type "/watch alert streak 1 503"
+key Enter
+plugins expect "Stopped"
+plugins expect "Watch sample"
+type "inspect"
+key Enter
+plugins expect "Attached watch sample=True dir=False"
+shot preserved
