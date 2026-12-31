@@ -3,33 +3,42 @@ local M = {}
 
 function M.transcript(ui,items,r)
     table.insert(items,ui.node("text",{key="sources",spans={ui.span(r.title,"strong accent")}}))
-    if r.choices then
+    if r.blocks then
+        local lines={}
+        for _,item in ipairs(r.choices) do lines[#lines+1]=item.label.."  "..item.detail end
+        table.insert(items,ui.node("code",{key="blocks",text=table.concat(lines,"\n"),wrap=true,lang="text"}))
+    elseif r.choices then
         table.insert(items,ui.node("text",{key="sourceHelp",wrap="char",
             spans={ui.span(t("ui_sources_instructions"),"muted")}}))
     end
     if r.preview then
-        local hint = t(r.panes and "ui_sources_verify" or "ui_sources_review")
+        local hint = t(r.blocks and "ui_blocks_verify" or r.panes and "ui_sources_verify" or "ui_sources_review")
         if r.preview.clipped then hint = hint.." · "..t("ui_attach_clipped") end
         table.insert(items,ui.node("text",{key="sourceHelp",wrap="char",spans={ui.span(hint,"muted")}}))
         table.insert(items,ui.node("code",{key="sourceText",text=r.preview.text,lang="text",wrap=true}))
     end
 end
 
-function M.options(add)
+function M.options(add,commands)
+    if commands then add("srcblocks",t("ui_blocks"),"srcblocks") end
     add("srcscroll",t("ui_sources_scroll"),"srcscroll")
     add("srcpanes",t("ui_sources_panes"),"srcpanes")
 end
 
 function M.buttons(r,add)
-    if r.panes then
+    if r.panes or r.blocks then
         if r.choices then
             for _,item in ipairs(r.choices) do add(item.action,item.label,item.action) end
+            if r.allowPin then add("srcpin",t("ui_blocks_pin"),"srcpin") end
+            if r.pin then add("srcunpin",t("ui_blocks_clear"),"srcunpin") end
             if r.back then add("srcback",t("ui_sources_back"),"srcback") end
             if r.more then add("srcmore",t("ui_sources_more"),"srcmore") end
-            if r.selected>0 then add("srcread",t("ui_sources_preview"),"srcread") end
+            if r.selected and r.selected>0 then add("srcread",t("ui_sources_preview"),"srcread") end
         else
             add("srcedit",t("ui_sources_change"),"srcedit")
         end
+    elseif r.empty then
+        add("srcscroll",t("ui_sources_refresh"),"srcscroll")
     elseif r.preview then
         if r.older then
             add("srcearliest",t("ui_sources_earliest"),"srcearliest")

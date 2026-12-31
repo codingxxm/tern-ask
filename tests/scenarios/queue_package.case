@@ -1,0 +1,15 @@
+size 1350 760 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "queued job"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Ask progress now"
+type "请比较 vite@5 和 vite@6 的配置"
+key Enter
+plugins expect "Withdraw & edit"
+shot queued-package
+plugins expect "Answer 2 in local"

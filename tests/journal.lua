@@ -204,5 +204,143 @@ for _,count in ipairs({6,7,16}) do
     s.rows={};journal.reset(s,branch)
     action("export");checkReport()
 end
-db="corrupt";action("open");assert(alerts==5 and db=="corrupt")
+-- Switching users on one host must not carry a diagnosis to the next
+-- account, including saved branches and foreground nested logins.
+s.rows={}
+journal.reset(s)
+s.mode,s.target="ssh","admin@fixture"
+ask("First check");answer("Root cause is overload")
+ask("Verify");answer("Confirmed")
+s.target="app@fixture"
+ask("Second check");answer("Checking")
+action("export")
+assert(report:find("fixture · 暂无结论",1,true) and report:find("fixture · Root cause is overload",1,true))
+assert(not report:find("admin@") and not report:find("app@"))
+action("save")
+local visits=db.chats[1].turns
+assert(visits[1].visit==visits[2].visit and visits[2].visit~=visits[3].visit)
+assert(not dump(visits):find("admin") and not dump(visits):find("app@"))
+action("show",1)
+local accountBranch=action("branch",3)
+assert(accountBranch[3].visit==visits[3].visit)
+s.rows={}
+journal.reset(s,accountBranch)
+action("export")
+assert(report:find("fixture · 暂无结论",1,true))
+s.mode,s.target="terminal","fixture"
+s.source={identity={user="operations",host="fixture"}}
+ask("Foreground");answer("Root cause is locked")
+s.source.identity.user="developer"
+ask("Still healthy?");answer("Unknown")
+assert(s.rows[#s.rows-1].journalVisit~=s.rows[#s.rows-3].journalVisit)
+-- A 48-row UI does not affect the independent 12-turn archive. An active
+-- turn spanning the boundary never duplicates commands on repeated saves.
+local function trim()
+    while #s.rows>48 do journal.evict(s,table.remove(s.rows,1)) end
+end
+s.rows={}
+journal.reset(s)
+s.journalAuto=true
+for i=1,10 do
+    ask("Question "..i)
+    for n=1,4 do command("echo check"..n) end
+    answer("Answer "..i)
+    trim()
+    journal.completed(s,cx)
+end
+assert(#db.chats[1].turns==10 and db.chats[1].turns[1].question=="Question 1")
+ask("Massive")
+for i=1,62 do command("echo item"..i); trim() end
+answer("Final");trim()
+journal.completed(s,cx)
+action("open");action("save");action("save")
+local all = db.chats[1].turns
+assert(#all==11 and all[11].omitted==56 and #all[11].checks==6)
+assert(all[11].answer=="Final" and all[11].checks[6]:find("item62",1,true))
+assert(not dump(s.journalArchive):find("FORBIDDEN",1,true))
+ask("FORBIDDEN",true)
+for i=1,60 do command("FORBIDDEN");trim() end
+ask("12");answer("OK");ask("13");answer("OK");trim()
+action("save");action("export")
+assert(#db.chats[1].turns==12 and db.chats[1].turns[1].question=="Question 2")
+assert(not report:find("FORBIDDEN",1,true) and not dump(s.journalArchive):find("FORBIDDEN",1,true))
+assert(report:find("item62",1,true))
+journal.reset(s)
+assert(not s.journalArchive)
+-- Template title/version come from review, not from an untrusted second
+-- line of a generic prompt. Names stay searchable across the branch boundary.
+for i, title in ipairs({"Apollo startup failure","Database pool","Service health"}) do
+    s.rows={}
+    journal.reset(s)
+    local row={kind="user",text="Generic instruction\nFORBIDDEN"}
+    table.insert(s.rows,row)
+    journal.question(s,row,false,{}, {title=title, version="v1"})
+    answer("OK")
+    action("open");action("save")
+    assert(db.chats[1].title==title and db.chats[1].turns[1].planVersion=="v1")
+end
+action("find",nil,"Apollo")
+assert(#s.journalView.list==1)
+action("show",1)
+local extracted=action("branch",1)
+assert(extracted[1].question=="Apollo startup failure" and extracted[1].planVersion=="v1")
+action("export")
+assert(report:find("Apollo startup failure",1,true) and not report:find("FORBIDDEN",1,true))
+-- Live search/branch never persists implicitly, revives expired text, or
+-- projects a private question into another model conversation.
+s.rows={}
+journal.reset(s)
+local before=writes
+ask("First");answer("Root cause is a stale process")
+ask("FORBIDDEN",true);answer("Private")
+ask("Last");answer("Checking")
+s.rows[5].receipt={expired=true}
+action("current")
+assert(not action("original",6))
+assert(not action("reask",4) and not action("fork",4))
+assert(not action("fork",99))
+assert(not s.journalParents)
+local part=action("reask",6)
+assert(#part==1 and part[1].question=="First" and s.journalDraft=="Last")
+s.rows={}
+journal.reset(s,part)
+assert(not s.attachment and not s.journalAuto)
+action("return")
+local rewind=action("restore")
+s.rows={}
+journal.reset(s,rewind)
+assert(s.rows[5].text=="Last" and #s.journalCarry==2 and #s.journalParents==0)
+assert(writes==before)
+-- Handoffs remain visit-local, ignore private turns, omit files, scripts
+-- and secrets, and count actual UTF-8 bytes independently of model tokens.
+s.rows={};journal.reset(s)
+s.screenOff=true
+s.target="admin@fixture"
+ask("缓存超时")
+s.rows[1].receipt={text="文件",kind="files"}
+answer("已确认缓存延迟\n已排除网络\n报错提示超时\n未确认主机状态\n建议增加采样\n已确认密码为 FORBIDDEN")
+ask("FORBIDDEN",true);answer("已排除 FORBIDDEN")
+s.target="app@fixture"
+ask("Other account")
+command("ls");answer("Unconfirmed dependency")
+s.attachment={kind="selection",text="abc"}
+journal.handoff(s,function() error("No silent screen read when detached") end)
+local info=s.journalView
+assert(info.usage.files==#"文件" and info.usage.pending==3 and not info.usage.tokens)
+assert(info.usage.total==info.usage.files+info.usage.chat+info.usage.screen+info.usage.tools)
+assert(#info.handoff==2 and not dump(info.handoff):find("FORBIDDEN",1,true))
+assert(not dump(info.handoff):find("admin@",1,true))
+local selected=action("digest",1)
+assert(#selected==1 and selected[1].digest and selected[1].question=="缓存超时")
+for _, marker in ipairs({"已确认缓存延迟","已排除网络","报错提示超时","未确认主机状态","建议增加采样"}) do
+    assert(selected[1].answer:find(marker,1,true),marker)
+end
+assert(not dump(selected):find("dependency",1,true))
+assert(writes==before)
+journal.reset(s,selected)
+db="corrupt";action("open");assert(alerts==6 and db=="corrupt")
 print("Local history opt-in, filtering, redaction, export, branching, deletion and expiry passed")
+
+-- A new chat cannot return to an abandoned branch.
+journal.reset(s)
+assert(not s.journalParents and not s.journalReturn and not s.journalPin and not s.journalDraft)

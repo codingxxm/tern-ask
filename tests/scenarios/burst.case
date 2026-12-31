@@ -1,0 +1,16 @@
+size 1390 870 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Current terminal"
+click "[data-id='dock.composer.modes.terminal']"
+plugins expect "Forced current terminal"
+type "burst"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Result 1 ok"
+plugins expect "end-of-burst"
+shot late-end

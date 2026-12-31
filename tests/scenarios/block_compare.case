@@ -1,0 +1,36 @@
+size 1450 900 1
+locale zh-CN
+ready
+run "echo HTTP/1.1 503; echo ERROR down; false" done
+run "echo HTTP/1.1 200; echo recovered" done
+key Meta+Enter
+plugins expect "本地后台执行"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "按命令选"
+click "[data-id='dock.composer.attachments.srcblocks']"
+wait 350
+shot history
+plugins expect "选择一条命令"
+plugins expect "exit 1"
+click "[data-id='dock.composer.attachments.srcblock1']"
+plugins expect "仅本轮附加"
+click "[data-id='dock.composer.attachments.srcblock2']"
+plugins expect "退出码 1 → 0"
+plugins expect "HTTP 503 → 200"
+plugins expect "异常行 +0 −1"
+shot compare
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "预览"
+type "verify selected blocks"
+key Enter
+plugins expect "Only compared outputs received"
+type "/blocks"
+key Enter
+plugins expect "选择一条命令"
+click "[data-id='dock.composer.attachments.srcblock1']"
+plugins expect "仅本轮附加"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "预览"
+type "verify selected block"
+key Enter
+plugins expect "Only one output received"

@@ -1,0 +1,14 @@
+size 1340 640 1
+locale zh-CN
+ready
+run "clear; echo DEMO-PRINTED" done
+type "echo DEMO-UNSENT"
+wait 300
+key Meta+Enter
+plugins expect "本地后台执行"
+type "inspect draft protection"
+key Enter
+plugins expect "Only printed content received"
+click "[data-id='main.receiptq1']"
+plugins expect "DEMO-PRINTED"
+shot submitted

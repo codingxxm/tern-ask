@@ -1,0 +1,62 @@
+# Conditional UI only. Verify elapsed windows, nonadjacent hits, comparison
+# against the previous error and private context boundaries in a real PTY.
+size 1390 860 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-started > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch"
+key Enter
+plugins expect "观察中"
+click "[data-id='dock.watch.observe.rules']"
+plugins expect "更多条件"
+click "[data-id='dock.watch.ruleActions.more']"
+plugins expect "累计次数"
+plugins expect "启动超时"
+shot advanced
+click "[data-id='dock.watch.advanced.window']"
+plugins expect "5m 内累计 3 次"
+plugins expect "提醒待确认"
+click "[data-id='dock.watch.proposal.confirm']"
+plugins expect "等待匹配"
+type "emit window count"
+key Enter
+plugins expect "Appended count"
+plugins expect "已触发"
+plugins expect "ERROR DB traceId=3"
+shot count
+type "这个错误再出现时，把前后日志一起分析下"
+key Enter
+plugins expect "提醒待确认"
+plugins expect "上次错误再现"
+click "[data-id='dock.watch.proposal.confirm']"
+plugins expect "等待匹配"
+type "emit window repeat"
+key Enter
+plugins expect "Appended repeat"
+plugins expect "Verified bounded recurrence"
+shot recurrence
+type "/watch alert new 10m"
+key Enter
+plugins expect "等待匹配"
+type "emit window new"
+key Enter
+plugins expect "Appended new"
+plugins expect "已触发"
+plugins expect "ERROR DNS traceId=6"
+type "服务恢复以后通知我"
+key Enter
+plugins expect "提醒待确认"
+click "[data-id='dock.watch.proposal.confirm']"
+plugins expect "等待匹配"
+type "emit window healthy"
+key Enter
+plugins expect "Appended healthy"
+plugins expect "已触发 · 健康检查通过"
+shot recovery
+click 120 420
+key Control+c
+finished

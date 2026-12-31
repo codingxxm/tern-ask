@@ -29,17 +29,21 @@ local intents = {
     mysql="ui_plan_pool", psql="ui_plan_pool", redis="ui_plan_pool",
     tail="ui_plan_logs", grep="ui_plan_logs", journalctl="ui_plan_logs", rg="ui_plan_logs",
 }
-local function derive(rows)
+local function derive(rows, visit)
     local steps, seen, target, eligible, verified = {}, {}
     -- Only the latest contiguous host segment belongs to the current incident.
     for i = #rows, 1, -1 do
         local row = rows[i]
-        if row.kind == "user" and not row.journalSkip then target = row.journalHost; break end
+        if row.kind == "user" and not row.journalSkip then
+            if row.journalVisit ~= visit then return nil, t("ui_plan_no_visit") end
+            target = row.journalHost
+            break
+        end
     end
     if not target or target == t("hidden") or target == t("ui_history_unknown") then return end
     for _, row in ipairs(rows) do
         if row.kind == "user" then
-            eligible = not row.journalSkip and row.journalHost == target
+            eligible = not row.journalSkip and row.journalHost == target and row.journalVisit == visit
             if not row.journalSkip and not eligible then steps, seen, verified = {}, {}, false end
         elseif eligible and row.kind == "tool" and not row.filled and row.status ~= "cancelled" then
             verified = row.status == "done" and row.exit == 0
@@ -90,6 +94,14 @@ local function catalog(clean)
     return list, saved
 end
 
+function M.labels(clean)
+    local rows={}
+    for i,book in ipairs(catalog(clean)) do
+        table.insert(rows,{index=i,title=book.title,version=book.version})
+    end
+    return rows
+end
+
 local function check(saved, book)
     if book.index then
         assert(saved[book.index] and saved[book.index].version == book.version)
@@ -98,17 +110,21 @@ end
 
 -- Return a prompt only for an explicit click on a reviewed plan. The window
 -- uses its ordinary question pipeline, including target checks and approvals.
-function M.action(s, e, clean)
+function M.action(s, e, clean, visit)
     local prev, op = s.journalView, e.action
     local list, saved = catalog(clean)
-    local j = {templates=true, query=""}
+    local j = {templates=true, query="", visit=visit}
     if op == "templates" then
         j.plans = list
-        j.suggested = derive(s.rows)
+        j.suggested, j.message = derive(s.rows, visit)
     elseif op == "choose" and prev.plans then
         j.book = assert(prev.plans[e.index])
         check(saved, j.book)
     elseif op == "derive" and prev.suggested then
+        if prev.visit ~= visit then
+            prev.suggested, prev.message = nil, t("ui_plan_no_visit")
+            return
+        end
         j.book, j.editing = prev.suggested, true
     elseif op == "create" and prev.plans then
         j.book, j.editing = {title="",steps={}}, true
@@ -130,10 +146,10 @@ function M.action(s, e, clean)
         check(saved,prev.book)
         table.remove(saved, prev.book.index)
         tern.kv.set(KEY, saved)
-        j.plans, j.suggested, j.message = catalog(clean), derive(s.rows), t("ui_plan_deleted")
+        j.plans, j.suggested, j.message = catalog(clean), derive(s.rows, visit), t("ui_plan_deleted")
     elseif op == "use" and prev.book and not prev.editing then
         check(saved,prev.book)
-        if prev.target ~= s.target or prev.mode ~= s.mode or prev.epoch ~= s.routeEpoch
+        if prev.visit ~= visit or prev.target ~= s.target or prev.mode ~= s.mode or prev.epoch ~= s.routeEpoch
             or prev.attachRev ~= s.attachRev or s.sourceReview then
             prev.message = t("ui_plan_stale")
             return
@@ -141,7 +157,9 @@ function M.action(s, e, clean)
         local lines = {t("ui_plan_prompt"),prev.book.title}
         for i, step in ipairs(prev.book.steps) do table.insert(lines, i .. ". " .. step) end
         s.journalView = nil
-        return nil, table.concat(lines, "\n")
+        return nil, table.concat(lines, "\n"), {
+            title=clean(prev.book.title,40), version=prev.book.version or "v1",
+        }
     else
         return
     end

@@ -105,6 +105,7 @@ local function canRestrict(s)
 end
 
 local function endProgress(s)
+    s.progressNote=nil
     if s.progressClient then s.progressClient:stop(); s.progressClient=nil end
     if s.progressTimer then s.progressTimer:cancel(); s.progressTimer=nil end
 end
@@ -112,7 +113,7 @@ end
 local function stop(s, retry)
     if not retry or s.mode ~= "chat" then journal.discardCarry(s) end
     endProgress(s)
-    s.followToken=nil
+    s.followToken, s.unsent, s.frozen = nil, nil, nil
     s.journalPending, s.journalView = nil, nil
     s.auto, s.restricted, s.offer = false, false, nil
     if s.client then s.client:stop(); s.client = nil end
@@ -188,7 +189,7 @@ local function modeLabel(mode)
 end
 
 local function trimRows(s)
-    while #s.rows > 48 do table.remove(s.rows, 1) end
+    while #s.rows > 48 do journal.evict(s, table.remove(s.rows, 1)) end
     -- Only the newest 96 KiB of submitted, filtered text stay in memory.
     local total = 0
     for i = #s.rows, 1, -1 do
@@ -309,22 +310,26 @@ local function paint(s, cx)
         op = "view", token = s.token, rows = s.rows, phase = s.phase,
         monitor = monitor.view(s),
         privacy = {off=s.screenOff==true, noSelection=s.noSelection, noDirectory=s.noDirectory,
-            noExecution=s.noExecution, autoWatch=s.monitor and s.monitor.rule and s.monitor.rule.auto==true},
+            noExecution=s.noExecution, autoWatch=monitor.autoPending(s)},
         zoomed = s.zoomed, checking = s.checking, reset = s.reset,
+        restoreDraft = s.restoreDraft,
         followToken=s.followToken, progressPending=s.progressClient~=nil,
         followReady=s.phase=="idle" and s.followReady or nil,
         journal = s.phase == "idle" and not s.checking and s.journalView or nil,
-        journalAuto = s.journalAuto,
+        journalAuto = s.journalAuto, journalDepth=s.journalParents and #s.journalParents,
+        journalDraft=s.journalDraft,
         attachment = s.phase == "idle" and attachments.view(s) or nil,
         canReadLast = not s.readOnly and attachments.canReadLast(s), readOnly = s.readOnly, sourceBusy = s.sourceBusy,
         attachRev = s.attachRev or 0, failure = offerFailure(s, cx),
         sourceReview = s.sourceReview and s.sourceReview.view,
         mode = s.mode, target = s.target, reason = s.reason,
         separateSource = s.manualDest and s.mode == "ssh" and sourceLabel(s) or nil,
+        origin = sourceLabel(s), manualBound = s.manualDest ~= nil,
         route = s.profile and s.profile.route, production = s.production,
         probed = s.mode == "ssh" and s.probeHost or nil,
         preference = s.preference, options = s.options, modeTicket = s.modeTicket,
         canFill = canFill(s, cx),
+        editPreview = s.phase=="approval" and s.call and s.call.editPreview or nil,
         allowIdleSession = allowIdleSession,
         allowRestricted = canRestrict(s), restricted = s.restricted == true,
         context = contextView(s), auto = s.auto, ticket = s.call and s.call.ticket or s.offer,
@@ -342,12 +347,14 @@ local function paint(s, cx)
             close(s, nextCx)
             return
         end
+        if not s.dirty then s.journalDraft=nil end
         if not s.started then
             s.started = true
             listen(s, nextCx)
         end
         if s.dirty then paint(s, nextCx) end
     end)
+    s.restoreDraft = nil
 end
 
 local function setAttachment(s, cx, value)
@@ -360,6 +367,7 @@ end
 -- Never replace a hand-picked attachment with an unseen live screen when
 -- a target changes. A live preview can simply be invalidated.
 local function discardAttachment(s)
+    if not s.attachment or s.attachment.kind~="live" then s.blockPin=nil end
     sources.clear(s)
     s.documents=nil
     local a = s.attachment
@@ -432,7 +440,7 @@ local function chooseAttachment(s, cx, event)
     end
     if event.value == "live" or event.value == "off" then
         s.screenOff = event.value == "off"
-        if s.screenOff then monitor.private(s) end
+        if s.screenOff then s.blockPin=nil; monitor.private(s) end
         return setAttachment(s, cx, nil)
     end
     local preview = event.value == "preview"
@@ -472,6 +480,23 @@ local function halt(s, cx, message, lost, cancelled)
     else
         dismiss(s, cx)
     end
+    -- Registration is asynchronous. Restore only material which never
+    -- crossed the RPC pipe, with a fresh UI ticket and no execution grant.
+    local retry = s.unsent
+    if retry and not lost and not cancelled then
+        if retry.row and s.rows[#s.rows]==retry.row then table.remove(s.rows) end
+        s.restoreDraft = retry.text
+        if retry.epoch==s.routeEpoch and retry.mode==s.mode and retry.target==s.target
+            and retry.rev==(s.attachRev or 0) then
+            s.modeTicket=nonce()
+            s.attachment,s.documents,s.sourceProof=retry.attachment,retry.documents,retry.proof
+            if s.sourceProof then s.sourceProof.ticket=s.modeTicket end
+        else
+            discardAttachment(s)
+            s.attachment={kind="none",readOnly=true}
+        end
+        s.attachRev=(s.attachRev or 0)+1
+    end
     stop(s, not lost and not cancelled)
     s.phase = lost and "lost" or "idle"
     if lost then s.checking = nil; monitor.clear(s,cx) end
@@ -482,13 +507,24 @@ end
 
 local function arm(s)
     if s.timeout then s.timeout:cancel() end
-    s.timeout = tern.timer(120000, function(cx)
-        if s.phase == "working" then halt(s, cx, t("chat_timeout")) end
-    end)
+    -- Reset the inactivity deadline on real progress. Avoid allocating a
+    -- native timer per token, and ignore late callbacks from earlier turns.
+    s.lastProgress = tern.now()
+    local timer
+    local function check(cx)
+        if s.timeout ~= timer or s.phase ~= "working" then return end
+        local remaining = 120000 - (tern.now() - s.lastProgress)
+        if remaining <= 0 then return halt(s, cx, t("chat_timeout")) end
+        timer = tern.timer(math.ceil(remaining), check)
+        s.timeout = timer
+    end
+    timer = tern.timer(120000, check)
+    s.timeout = timer
 end
 
 local function finishTool(s, cx, status, message, code)
     local call = s.call
+    if s.progressNote then s.progressNote(t("ui_progress_ended")) end
     endProgress(s)
     s.phase, s.call = "working", nil
     if call.start then call.row.took = math.max(0, math.floor(tern.now() - call.start)) end
@@ -499,7 +535,10 @@ local function finishTool(s, cx, status, message, code)
     paint(s, cx)
     local report = code and ("exit " .. code .. "\n" .. message) or message
     if call.row.edited and status ~= "cancelled" then
-        report = t("chat_edited") .. "\n" .. report
+        -- A revised script is local by default. Only include the exact
+        -- filtered preview approved for this revision and this call.
+        local note = call.shareEdit and t("chat_edit_shared",{preview=call.editPreview}) or t("chat_edited")
+        report = note .. "\n" .. report
     end
     if s.interrupted then
         report = report .. t("chat_interrupted")
@@ -569,7 +608,7 @@ local function execute(s, cx)
     local function active()
         return not s.dead and s.call == call and s.phase == "running"
     end
-    local function failed(message, n)
+    local function failed(message, n, partial)
         if not active() then return end
         s.channelError, s.auto, s.restricted = true, false, false
         local notice = message
@@ -579,6 +618,9 @@ local function execute(s, cx)
         end
         table.insert(s.rows, {kind = "notice", text = notice})
         trimRows(s)
+        -- The collector already bounded and redacted these lines. A lost
+        -- channel says nothing about the command's final exit status.
+        if partial and partial ~= "" then notice = partial .. "\n" .. notice end
         finishTool(s, n, "error", notice .. t("chat_no_retry"))
     end
     local handlers = {
@@ -586,6 +628,13 @@ local function execute(s, cx)
             return active() and current(s, n) and (not call.limited or authorized(n))
         end,
         canWrite = function(n) return n.session:focused() == s.chat end,
+        uncertain = function(message, n)
+            if not active() then return end
+            s.auto, s.restricted, s.terminalApproved = false, false, false
+            table.insert(s.rows, {kind="notice", text=message})
+            trimRows(s)
+            paint(s, n)
+        end,
         started = function(n)
             if not active() then return end
             call.canInterrupt = true
@@ -642,7 +691,11 @@ end
 
 local function location(s, prompt)
     if s.mode == "local" then return {dir = s.overrides.dir or s.source.cwd} end
-    if s.mode == "ssh" then return context.resolve(prompt, s.overrides) end
+    if s.mode == "ssh" then
+        -- A hand-bound destination has no relationship to the visible prompt.
+        if s.manualDest then return context.resolve(nil, s.overrides) end
+        return context.resolve(prompt, s.overrides)
+    end
     return {}
 end
 
@@ -821,6 +874,11 @@ local function decide(s, cx, event)
             cx:toast("warning", t("chat_verify"))
         elseif script then
             call.row.command, call.row.edited = script, true
+            local lines = {}
+            for line in (script .. "\n"):gmatch("(.-)\n") do table.insert(lines, line) end
+            local preview, clipped = remote.context(lines, "", 6, 640, true)
+            call.shareEdit = nil
+            call.editPreview = not s.turnPrivate and not clipped and preview:find("%S") and preview or nil
         else
             cx:toast("warning", reason)
         end
@@ -836,6 +894,7 @@ local function decide(s, cx, event)
             return
         end
         if s.mode == "terminal" then s.terminalApproved = true end
+        call.shareEdit = event.shareEdit == true and call.editPreview ~= nil and call.row.edited == true
         s.auto = event.op == "approve_session"
         if s.auto then s.restricted = false end
         execute(s, cx)
@@ -844,15 +903,18 @@ end
 
 local function callbacks(s)
     return {
+        submitted = function() s.unsent=nil end,
         text = function(delta, cx)
             if s.dead or s.phase ~= "working" then return end
             local row = s.rows[#s.rows]
             if not row or row.kind ~= "text" then
                 row = {kind = "text", text = ""}
                 table.insert(s.rows, row)
+                trimRows(s)
             end
             if #row.text + #delta > 65536 then halt(s, cx, t("chat_long")); return end
             row.text = row.text .. delta
+            if delta ~= "" then s.lastProgress = tern.now() end
             schedule(s)
         end,
         tool = function(id, command, cx)
@@ -932,7 +994,7 @@ local function callbacks(s)
             end
             if s.timeout then s.timeout:cancel(); s.timeout = nil end
             s.phase = "idle"
-            s.followReady=not (s.interrupted or s.cancelled or s.checking)
+            s.followReady=not (s.interrupted or s.cancelled or s.checking or s.failed or s.channelError)
             journal.completed(s, cx)
             paint(s, cx)
         end,
@@ -1050,7 +1112,7 @@ end
 -- terminal on expansion. Only count a delta when the two grids overlap.
 local function receipt(s, data, chosen, private)
     local text = data.screen
-    local r = {at=os.date("%H:%M:%S"), source=data.screenSource=="files" and t("ui_files") or data.screenSource == "panes" and t("ui_sources_panes") or sourceLabel(s), kind=data.screenSource,
+    local r = {at=os.date("%H:%M:%S"), source=data.screenSource=="files" and t("ui_files") or data.screenSource == "panes" and t("ui_sources_panes") or (chosen and chosen.origin) or sourceLabel(s), kind=data.screenSource,
         target=data.mode ~= "chat" and s.target or nil, mode=data.mode,
         dir=data.context and data.context.dir, text=text, private=private == true,
         clipped=chosen and chosen.clipped}
@@ -1090,7 +1152,15 @@ end
 local function progress(s,ev,cx)
     local call=s.call
     if s.phase~="running" or not call or call.ticket~=ev.ticket or s.checking
-        or not current(s,cx) or s.progressClient or cx.session:focused()~=s.chat then return end
+        or not current(s,cx) or s.progressClient or cx.session:focused()~=s.chat then
+        if ev.turn and ev.turn==s.followToken and ev.text and ev.text:find("%S") then
+            table.insert(s.rows,{kind="notice",key=nonce(),retryProgress=ev.text,
+                text=t("ui_progress").." · "..ev.text.."\n"..t("ui_progress_ended")})
+            trimRows(s)
+            paint(s,cx)
+        end
+        return
+    end
     local q=remote.trim(ev.text or "")
     if remote.largeText(q) then return cx:toast("warning",t("ui_wait_file")) end
     local omit=s.screenOff or s.turnPrivate or q:sub(1,1)=="!"
@@ -1104,11 +1174,19 @@ local function progress(s,ev,cx)
         data.screenSource="command"
     end
     local answer,client=""
+    local function note(reason)
+        local retry=ev.text and ev.text:find("%S") and ev.text or q
+        table.insert(s.rows,{kind="notice", key=nonce(), retryProgress=retry,
+            text=t("ui_progress").." · "..q.."\n"..answer..(answer~="" and "\n" or "")..reason})
+        trimRows(s)
+    end
     local function finish(msg,n)
         if s.dead or s.call~=call or not client or s.progressClient~=client then return end
         endProgress(s)
         if not n then return end
-        table.insert(s.rows,{kind="notice",text=t("ui_progress").." · "..q.."\n"..(msg or t("ui_watch_failed"))})
+        if msg then
+            table.insert(s.rows,{kind="notice",text=t("ui_progress").." · "..q.."\n"..msg})
+        else note(t("ui_watch_failed")) end
         trimRows(s)
         paint(s,n)
     end
@@ -1119,14 +1197,50 @@ local function progress(s,ev,cx)
         error=function(_,n) finish(nil,n) end, cancel=function(_,n) finish(nil,n) end,
         tool=function(_,_,n) finish(nil,n) end,
     },cx.settings:get("carly.model"),"chat",true)
-    if not ok or not client then return cx:toast("warning",t("ui_watch_failed")) end
-    s.progressClient=client
+    if not ok or not client then note(t("ui_watch_failed")); return paint(s,cx) end
+    s.progressClient,s.progressNote=client,note
     s.progressTimer=tern.timer(30000,function(n) finish(nil,n) end)
     if not client:prompt("Terminal question (JSON)\n"..tern.json.encode(data),true) then finish(nil,cx) end
     paint(s,cx)
 end
 
-local function submit(s, text, cx, attachRev, explainOnly, followToken)
+local sourceChanged
+local function releaseTarget(s,cx)
+    if not s.manualDest then
+        cx:toast("warning",t("ui_no_binding"))
+        return paint(s,cx)
+    end
+    -- Resolve the source anew. Never reuse a stale route or silently
+    -- resume sharing, even if this used to be a trusted local session.
+    stop(s)
+    discardAttachment(s)
+    monitor.clear(s,cx)
+    s.manualDest,s.overrides,s.preference,s.screenOff=nil,{},"auto",true
+    s.attachment,s.attachRev=nil,(s.attachRev or 0)+1
+    s.detected,s.probeHost,s.profile,s.launchProfile={},nil,nil,nil
+    s.mode,s.destination,s.target,s.context="chat",nil,"",{}
+    sourceChanged(s,cx,false)
+end
+
+local function freeze(s,ev,cx)
+    if ev.turn~=s.followToken or ev.rev~=(s.attachRev or 0) or not ev.key or not s.followToken
+        or s.checking or s.awaitingHost or s.screenOff or not current(s,cx)
+        or cx.session:focused()~=s.chat then return end
+    local count=0
+    for _ in pairs(s.frozen or {}) do count=count+1 end
+    if count>=5 then return end
+    local now=snapshot(cx,s.source.pane,true)
+    if not now or now.surface or now.waiting then return end
+    local a=attachments.screen(now)
+    if not a then return end
+    a.readOnly=true
+    s.frozen=s.frozen or {}
+    local id=now.identity
+    s.frozen[ev.key]={snapshot=a,mode=s.mode,target=s.target,epoch=s.routeEpoch,
+        host=id and id.host,user=id and id.user}
+end
+
+local function submit(s, text, cx, attachRev, explainOnly, followToken, plan, frozen)
     if s.phase ~= "idle" then
         if followToken then paint(s,cx) end
         return
@@ -1139,6 +1253,16 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
     if private then q = remote.trim(q:sub(2)) end
     if q == "" then paint(s, cx); return end
     local command,value=q:match("^/([^%s]+)%s*(.*)$")
+    if command=="summarize" and not followToken then
+        journal.handoff(s, not private and function() return attachments.read(cx,s,"screen",detect) end)
+        s.journalView.revision=nonce()
+        return paint(s,cx)
+    end
+    if command=="find" and not followToken then
+        journal.search(s,value)
+        s.journalView.revision=nonce()
+        return paint(s,cx)
+    end
     if command=="file" or command=="range" or command=="diff" then
         if private or followToken or attachRev~=(s.attachRev or 0) then
             cx:toast("warning",t("ui_file_help"))
@@ -1150,6 +1274,7 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
         -- Never carry a queued request over a login change, a changed source
         -- or an interrupt. Queued text never runs local slash commands.
         if followToken~=s.followToken or not s.followReady or q:sub(1,1)=="/" or remote.largeText(q)
+            or sources.mentions(q,cx)
             or attachRev~=(s.attachRev or 0) or not current(s,cx) then
             cx:toast("warning",t("ui_follow_changed"))
             return paint(s,cx)
@@ -1164,6 +1289,7 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
     -- Explicit manual SSH binding or rebinding. Accept one literal SSH alias/host only.
     if q == "/ssh" or q:match("^/ssh%s") then
         local name = q:match("^/ssh%s+(%S+)$")
+        if name=="-" then return releaseTarget(s,cx) end
         local dest = name and name:sub(1, 1) ~= "-" and target.fromArgv({"ssh", name})
         if s.sourceBusy then
             table.insert(s.rows, {kind = "notice", text = t("ui_readonly")})
@@ -1221,6 +1347,19 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
         end
         return paint(s, cx)
     end
+    if followToken and frozen then
+        local entry=s.frozen and s.frozen[frozen]
+        local id=now.identity
+        if not entry or s.screenOff or s.attachment or private or entry.epoch~=s.routeEpoch
+            or entry.mode~=s.mode or entry.target~=s.target or (id and id.host)~=entry.host
+            or (id and id.user)~=entry.user then
+            cx:toast("warning",t("ui_queue_missing"))
+            return paint(s,cx)
+        end
+        s.frozen[frozen]=nil
+        s.attachment=entry.snapshot
+        s.auto,s.restricted,s.terminalApproved=false,false,false
+    elseif not followToken then s.frozen=nil end
     local attachment = attachments.view(s)
     if approvedEvidence and not sources.restricted(attachment) then
         cx:toast("warning",t("ui_sources_stale"))
@@ -1255,6 +1394,8 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
             end
         end
     end
+    s.unsent={text=text, attachment=chosen or s.attachment, proof=s.sourceProof,
+        documents=s.documents, epoch=s.routeEpoch, rev=(s.attachRev or 0)+1, mode=s.mode, target=s.target}
     sources.clear(s)
     s.documents=nil
     s.attachment, s.attachRev = nil, (s.attachRev or 0) + 1
@@ -1271,7 +1412,8 @@ local function submit(s, text, cx, attachRev, explainOnly, followToken)
     s.phase, s.offer, s.modeTicket, s.invalid, s.interrupted, s.channelError = "working", nil, nil, 0, false, false
     s.turnNumber = (s.turnNumber or 0) + 1
     table.insert(s.rows, {kind="user", text=q, key="q" .. s.turnNumber, receipt=receipt(s, data, chosen, private)})
-    journal.question(s, s.rows[#s.rows], skipHistory, data)
+    s.unsent.row=s.rows[#s.rows]
+    journal.question(s, s.rows[#s.rows], skipHistory, data, plan)
     trimRows(s)
     arm(s)
     paint(s, cx)
@@ -1322,6 +1464,7 @@ local function hide(s, cx)
 end
 
 local function resetChat(s, cx, branch)
+    s.blockPin=nil
     sources.clear(s)
     monitor.clear(s,cx)
     dismiss(s, cx)
@@ -1330,6 +1473,7 @@ local function resetChat(s, cx, branch)
     s.documents=nil
     s.attachment, s.terminalApproved, s.channelError = nil, false, false
     journal.reset(s, branch)
+    trimRows(s)
     if branch then
         s.manualDest, s.overrides = nil, {}
         s.preference, s.screenOff = "chat", true
@@ -1338,6 +1482,23 @@ local function resetChat(s, cx, branch)
         checkInput(s, cx)
     end
     paint(s, cx)
+end
+
+-- A nested login can change without ending the outer SSH process. Revalidate
+-- before showing an inferred template and again when accepting the suggestion.
+local function refreshPlanVisit(s, cx)
+    local now = snapshot(cx, s.source.pane, true)
+    if not now or now.kind ~= s.source.kind or not current(s,cx)
+        or (s.source.identity and not now.identity and not now.waiting and now.line ~= "") then
+        s.journalLogin = nil
+        return
+    end
+    local oldMode, oldTarget = s.mode, s.target
+    if recheckAuto(s, now) or oldMode ~= s.mode or oldTarget ~= s.target then
+        discardAttachment(s)
+        monitor.clear(s,cx)
+        checkInput(s,cx,now)
+    end
 end
 
 listen = function(s, cx)
@@ -1350,7 +1511,45 @@ listen = function(s, cx)
                 return
             end
             if event.op == "ask" then
-                submit(s, event.text, n, event.attachRev, nil, event.followToken)
+                submit(s, event.text, n, event.attachRev, nil, event.followToken, nil, event.frozen)
+            elseif event.op=="freeze" then
+                freeze(s,event,n)
+            elseif event.op=="unfreeze" then
+                if s.frozen and event.key then s.frozen[event.key]=nil end
+            elseif event.op=="target" then
+                if s.phase=="idle" and not s.checking and s.modeTicket and s.modeTicket==event.ticket
+                    and event.rev==(s.attachRev or 0) and n.session:focused()==s.chat then
+                    if event.action=="release" then releaseTarget(s,n)
+                    elseif event.action=="pause" then
+                        stop(s)
+                        s.noExecution,s.screenOff,s.terminalApproved=true,true,false
+                        monitor.private(s)
+                        checkInput(s,n)
+                        setAttachment(s,n,nil)
+                    else paint(s,n) end
+                else paint(s,n) end
+            elseif event.op=="suggest" or event.op=="preview_template" then
+                local ready=s.phase=="idle" and s.modeTicket and event.ticket==s.modeTicket
+                    and event.rev==(s.attachRev or 0) and not s.sourceReview and not s.journalView
+                    and n.session:focused()==s.chat
+                if event.op=="suggest" then
+                    if ready and (event.kind=="@" or event.kind=="/") then
+                        local labels=event.kind=="@" and sources.paneLabels(s,n) or journal.templateLabels()
+                        n.hosts:send("local",{op="suggestions",token=s.token,id=event.id,
+                            kind=event.kind,labels=labels})
+                    end
+                else
+                    if ready then
+                        refreshPlanVisit(s,n)
+                        journal.action(s,{action="templates"},n)
+                        local book=s.journalView and s.journalView.plans and s.journalView.plans[event.index]
+                        if book and book.title==event.title and book.version==event.version then
+                            journal.action(s,{action="choose",index=event.index},n)
+                        else n:toast("warning",t("ui_plan_stale")) end
+                        if s.journalView then s.journalView.revision=nonce() end
+                    end
+                    paint(s,n)
+                end
             elseif event.op=="document" then
                 if event.ticket==s.modeTicket and event.rev==(s.attachRev or 0)
                     and (event.action=="drop" or event.action=="diff" or event.action=="paste" or event.action=="file") then
@@ -1376,13 +1575,18 @@ listen = function(s, cx)
                 if event.op == "end_chat" then return close(s, n) end
                 resetChat(s, n)
             elseif event.op == "journal" then
-                local branch, planPrompt
+                local branch, planPrompt, plan
                 if s.phase == "idle" and s.modeTicket and event.ticket == s.modeTicket
                     and n.session:focused() == s.chat then
                     -- History navigation must not invalidate a staged /scroll or
                     -- @pane snapshot. Scope stale clicks to the history view.
                     if event.revision == (s.journalView and s.journalView.revision) then
-                        branch, planPrompt = journal.action(s, event, n)
+                        if event.action == "templates" or event.action == "derive" or event.action == "remove" then
+                            refreshPlanVisit(s,n)
+                        end
+                        branch, planPrompt, plan = journal.action(s, event, n, function()
+                            return attachments.read(n,s,"screen",detect)
+                        end)
                         if s.journalView then s.journalView.revision = nonce() end
                     end
                 end
@@ -1399,7 +1603,7 @@ listen = function(s, cx)
                         n:toast("warning",t("ui_plan_stale"))
                         paint(s,n)
                     else
-                        submit(s, planPrompt, n, s.attachRev)
+                        submit(s, planPrompt, n, s.attachRev, nil, nil, plan)
                     end
                 elseif branch then resetChat(s, n, branch) else paint(s, n) end
             elseif event.op == "layout" then
@@ -1534,12 +1738,12 @@ end
 
 -- Shell hooks can arrive in pairs or in rapid succession. Revoke permission
 -- immediately, but wait for the final prompt before classifying the new target.
-local function sourceChanged(s, cx, started, finishedLine)
+sourceChanged = function(s, cx, started, finishedLine)
     if s.dead or s.phase == "lost" then return end
     -- Keep pending history until inspection below proves a target change.
     -- stop() clears it when rebinding, while same-shell commands keep it.
     endProgress(s)
-    s.followToken=nil
+    s.followToken,s.frozen=nil,nil
     dismiss(s, cx)
     s.ignoredFailure, s.failure = nil, nil
     sources.clear(s)
@@ -1586,6 +1790,7 @@ local function sourceChanged(s, cx, started, finishedLine)
             end
             s.localViewer = plan.autoMode == "chat" and localViewer(fresh, src)
             if not same then
+                s.blockPin=nil
                 discardAttachment(s)
                 stop(s)
                 s.overrides, s.manualDest, s.phase = {}, nil, "idle"
@@ -1624,6 +1829,22 @@ local function registerAsk()
         end)
         return call:wait(8000)
     end)
+    local function searchable(cx)
+        local s = chats[cx.session:focused()]
+        if s and s.modeTicket and s.phase=="idle" and not s.journalView and not s.checking then return s end
+    end
+    tern.command({
+        id="find", title=t("ui_history_live"), description=t("ui_history_live_filter"),
+        keys={}, available=function(cx) return searchable(cx)~=nil end,
+        run=function(cx)
+            local s=searchable(cx)
+            if s then
+                journal.search(s)
+                s.journalView.revision=nonce()
+                paint(s,cx)
+            end
+        end,
+    })
     tern.command({
         id = "ask", title = t("cmd_ask"), description = t("cmd_description"), icon = "sparkle",
         keys = tern.runtime.os == "macos" and {} or {"ctrl+alt+a"},
@@ -1641,9 +1862,8 @@ end
 -- The plugin keymap layer cannot reuse a chord occupied by built-in actions.
 -- Add Ask after those actions in the user layer, unless the user already
 -- customized this chord or bound Ask elsewhere.
-local function setupMacShortcut(cx)
-    if tern.runtime.os ~= "macos" then return end
-    local chord, action = "cmd+enter", "plugin.tern-ask.ask"
+local function bindDefault(cx, chord, action, first)
+    if first and not cx.actions:keys()[chord] then return end
     local function overlaps(key)
         key = key:lower():gsub("%s+", ""):gsub("super%+", "cmd+"):gsub("%+return", "+enter")
         return key == chord or key:sub(1, #chord + 1) == chord .. ">"
@@ -1665,8 +1885,17 @@ local function setupMacShortcut(cx)
         if id == action then return end
         table.insert(actions, id)
     end
-    table.insert(actions, action)
+    table.insert(actions, first and 1 or #actions+1, action)
     cx.settings:bind(chord, actions)
+end
+
+local function setupMacShortcut(cx)
+    if tern.runtime.os ~= "macos" then return end
+    bindDefault(cx,"cmd+enter","plugin.tern-ask.ask")
+    -- Tern's Find otherwise consumes ⌘F before the block sees it. This
+    -- command is only available inside an idle Ask pane. Keep all defaults
+    -- as fallbacks and never override the user's custom shortcut or chord.
+    bindDefault(cx,"cmd+f","plugin.tern-ask.find",true)
 end
 
 local locale
@@ -1704,6 +1933,9 @@ for _, name in ipairs({"focus", "command_started", "command_finished", "pane_clo
             monitor.dismiss(chats[ev.pane],cx)
             dismiss(chats[ev.pane], cx)
             syncLayout(chats[ev.pane], cx)
+        end
+        if name == "command_finished" or name == "pane_closed" then
+            require("./blocks").observe(ev,name=="pane_closed",tern.sha256)
         end
         if name == "pane_closed" and chats[ev.pane] then close(chats[ev.pane], cx) end
         if name == "command_started" or name == "command_finished" or name == "pane_closed" then

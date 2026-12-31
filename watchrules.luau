@@ -1,6 +1,8 @@
 -- A watch has at most one one-shot rule. Matching runs locally against
 -- new, sanitized rows only. Notifications carry no target or log details.
+local makeWindows = require("./watchwindows")
 return function(tern,remote,t,rpc,groups)
+local windows=makeWindows(tern,remote,t,groups)
 local R = {}
 local preset = {error="ui_watch_error", ready="ui_watch_ready", done="ui_watch_done"}
 
@@ -15,10 +17,30 @@ end
 function R.request(q)
     local text=q:gsub("。$",""):gsub("%.$",""):gsub("，",",")
     local lower=text:lower()
+    -- Notification verbs also introduce ordinary questions. Only intercept
+    -- a future condition coupled to an explicit request for notification.
+    if text:find("?",1,true) or text:find("？",1,true) or text:find("为什么",1,true)
+        or text:find("怎么",1,true) or text:find("什么意思",1,true) then return end
+    if lower=="analyze errors and notify me" or lower=="analyse errors and notify me" then
+        return "alert auto error",true
+    end
+    local advanced=windows.request(text)
+    if advanced then
+        -- A proposal always requires confirmation. "分析" alone never
+        -- grants model access, even when the condition is unambiguous.
+        return "alert "..(text:find("分析",1,true) and "auto " or "")..advanced,true
+    end
     if text=="等这个服务启动完成后告诉我" or text=="服务启动后通知我"
         or lower=="notify me when the service is ready" then return "alert ready" end
     if text=="命令结束后通知我" or text=="命令执行完成后通知我"
         or lower=="notify me when the command finishes" then return "alert done" end
+    local when=lower:match("^notify me when ") or lower:match("^alert me when ")
+        or lower:match("^if .+notify me") or lower:match("^when .+alert me")
+    local before=text:match("^(.+)通知我$") or text:match("^(.+)提醒我$") or text:match("^(.+)告诉我$")
+    if not when and not (before and (before:find("如果",1,true) or before:find("盯",1,true)
+        or before:find("一旦",1,true) or before:match("^出现") or before:match("后$")
+        or before:match("就$") or before:match("时$"))) then return end
+    if text:find("不要",1,true) or lower:find("do not",1,true) or lower:find("don't",1,true) then return end
     local short=text:gsub("^帮我盯着这个日志,",""):gsub("^帮我盯一下这个日志,","")
     local n,word=short:match("^如果连续出现%s*(%d+)%s*次%s*(.-),通知我$")
     if n and word~="" then return "alert streak "..n.." "..word end
@@ -28,10 +50,6 @@ function R.request(q)
         local value=condition(word)
         if value then return "alert "..value end
     end
-    local notify=text:find("通知我",1,true) or text:find("提醒我",1,true)
-        or text:find("告诉我",1,true) or lower:find("notify me",1,true) or lower:find("alert me",1,true)
-    if not notify then return end
-    if text:find("不要",1,true) or lower:find("do not",1,true) or lower:find("don't",1,true) then return "unknown" end
     local auto=text:find("分析",1,true) or lower:find("analy[sz]e")
     local value
     n,word=text:match("连续出现%s*(%d+)%s*次%s*([^,%s]+)")
@@ -52,7 +70,7 @@ function R.request(q)
     elseif text:find("异常",1,true) or text:find("报错",1,true) or lower:find("%f[%a]errors?%f[%A]") then
         value="error"
     end
-    if not value then return "unknown" end
+    if not value then return end
     return "alert "..(auto and "auto " or "")..value,true
 end
 
@@ -60,6 +78,8 @@ local function parse(arg)
     local auto = arg:sub(1,5) == "auto "
     local match = auto and arg:sub(6) or arg
     if preset[match] then return {kind=match, label=t(preset[match]), auto=auto} end
+    local advanced=windows.parse(match,auto)
+    if advanced then return advanced end
     local k = match:match("^text%s+(.+)$")
     local n,term = match:match("^streak%s+(%d+)%s+(.+)$")
     if n and tonumber(n)>=2 and tonumber(n)<=100 then k=term end
@@ -77,8 +97,16 @@ local function matches(rule,row,decode)
             "not started","unable to","stopped","shutting down","未就绪","尚未","等待","失败","已停止"}) do
             if lower:find(bad,1,true) then return false end
         end
-        if lower:match("ready[%s:=]+false") or lower:match("ready[%s:=]+0%f[%D]")
+        -- Preserve an explicit negative anywhere in the record, including
+        -- nested JSON or a quoted scalar, before consulting status prose.
+        local positive=false
+        for value in lower:gmatch([[%f[%a]ready["']?%s*[:=]%s*["']?([%w_]+)]]) do
+            if value~="true" and value~="1" then return false end
+            positive=true
+        end
+        if lower:match("ready%s+false") or lower:match("ready%s+0%f[%D]")
             or lower:match("%f[%a]if%f[%A]") then return false end
+        if positive then return true end
         return lower:find("started .- in %d[%d.]* seconds") or lower:find("ready to accept")
             or lower:find("listening on") or lower:find("listening at") or lower:find("server started")
             or lower:find("service ready") or lower:find("server ready") or lower:find("started successfully")
@@ -100,12 +128,14 @@ function R.dismiss(s,cx)
 end
 
 local function cancel(w)
+    w.post=nil
     if w.deadline then w.deadline:cancel(); w.deadline=nil end
     if w.client then w.client:stop(); w.client=nil end
 end
 
 function R.stop(w)
-    if w.client then w.result=t("ui_watch_cancelled") end
+    if w.client or (w.post and w.post.auto) then w.result=t("ui_watch_cancelled")
+    elseif w.post then w.result=nil end
     cancel(w)
     w.rule, w.config=nil,false
 end
@@ -118,7 +148,7 @@ function R.private(s)
         w.proposal.auto=false
         w.proposal.value=w.proposal.value:sub(6)
     end
-    if w.client then
+    if w.client or (w.post and w.post.auto) then
         cancel(w)
         w.result=t("ui_watch_cancelled")
     end
@@ -157,7 +187,7 @@ end
 
 -- Validation must precede monitor startup, which discards a stopped sample.
 function R.validate(s,cx,value)
-    if value=="rules" or value=="off" then return value end
+    if value=="rules" or value=="more" or value=="off" then return value end
     if value=="auto" and s.monitor and s.monitor.rule then
         if s.screenOff and not s.monitor.rule.auto then cx:toast("warning",t("ui_watch_private"));return end
         return value
@@ -172,29 +202,39 @@ function R.validate(s,cx,value)
     return rule
 end
 
-function R.configure(s,cx,value,synchronize)
+function R.arm(w,rule,cx,lineAt)
+    if rule.smart and not windows.arm(w,rule,lineAt) then
+        cx:toast("warning",t("ui_watch_no_baseline"))
+        return
+    end
+    rule.after,rule.hits,rule.incomplete=w.total,0,false
+    return true
+end
+
+function R.configure(s,cx,value,synchronize,lineAt)
     local w=s.monitor
     if not w or w.stopped then return end
     if value == "rules" then w.config=not w.config; return end
+    if value == "more" then w.config=w.config=="more" and true or "more"; return end
     if value == "off" then
         R.dismiss(s,cx)
         R.stop(w)
-        w.hit, w.result, w.matched=nil,nil,nil
+        w.hit, w.result, w.matched,w.outcome=nil,nil,nil,nil
         return
     end
+    local function arm(rule)
+        return synchronize() and R.arm(w,rule,cx,lineAt)
+    end
     if value == "auto" and w.rule then
-        if not w.rule.auto then
-            if not synchronize() then return end
-            w.rule.after,w.rule.hits=w.total,0
-        end
+        if not w.rule.auto and not arm(w.rule) then return end
         w.rule.auto=not w.rule.auto
         return
     end
     local rule=value
-    if not synchronize() then return end
+    if not arm(rule) then return end
     R.dismiss(s,cx)
     cancel(w)
-    rule.after=w.total
+    w.outcome=nil
     w.config,w.rule,w.matched,w.hit,w.result=false,rule,nil,nil,nil
 end
 
@@ -203,7 +243,9 @@ function R.decorate(w,view)
     if w.rule then
         view.armed,view.auto=true,w.rule.auto
         view.rule=t("ui_watch_armed",{condition=w.rule.label}) .. " · "
-            .. t(w.rule.auto and "ui_watch_auto" or "ui_watch_local")
+            .. t(w.rule.incomplete and w.rule.auto and "ui_watch_local_only" or w.rule.auto and "ui_watch_auto" or "ui_watch_local")
+    elseif w.outcome then
+        view.rule=w.outcome
     elseif w.matched then
         view.rule=t("ui_watch_fired",{condition=w.matched})
         view.matched,view.hit,view.result=true,w.hit and w.hit.text or nil,w.result
@@ -211,30 +253,65 @@ function R.decorate(w,view)
     return view
 end
 
+local function notify(s,cx,w,body)
+    local id="ask-watch-"..s.token
+    if cx.notify and cx:notify({id=id,title="Ask",body=body,pane=s.source.pane}) then w.noticeId=id
+    elseif cx.session:focused()~=s.chat then cx:toast("warning",body,t("chat_resume")) end
+end
+
+-- Smart alerts notify immediately. Delay optional analysis for up to three
+-- more rows or three seconds, capturing only the authorized filtered range.
+local function complete(s,cx,w,p,done,refresh,lineAt,excerpt)
+    if p.lo<w.first or p.incomplete or (p.auto and s.screenOff) then
+        w.post=nil
+        w.result=p.auto and t("ui_watch_local_only") or nil
+        return
+    end
+    local hi=math.min(w.total,p.hit+3)
+    w.hit=excerpt(w,p.lo,hi)
+    if not done and tern.now()<p.expires and hi<p.hit+3 then
+        w.post=p
+        w.result=t("ui_watch_following")
+        return
+    end
+    w.post,w.result=nil,nil
+    if p.auto and w.hit then analyze(s,cx,w,refresh) end
+end
+
 function R.check(s,cx,w,first,done,refresh,lineAt,excerpt)
+    if s.manualDest or w.stopped then return end
+    if w.post then return complete(s,cx,w,w.post,done,refresh,lineAt,excerpt) end
     local rule=w.rule
-    if not rule or s.manualDest or w.stopped then return end
+    if not rule then return end
+    first=math.max(first,w.first,rule.after+1)
     local hit
-    if rule.kind=="done" then
+    if rule.smart then
+        local outcome,inform
+        hit,outcome,inform=windows.check(w,rule,first,lineAt,matches)
+        if outcome then
+            w.rule,w.outcome,w.config=nil,outcome,false
+            if inform then notify(s,cx,w,t("ui_watch_insufficient")) end
+            return
+        end
+    elseif rule.kind=="done" then
         if not done then return end
         hit=w.total
     else
-        for i=math.max(first,w.first,rule.after+1),w.total do
+        for i=first,w.total do
             if matches(rule,lineAt(w,i),w.decode) then hit=i;break end
         end
-        if not hit then return end
     end
-    w.rule, w.matched, w.config, w.proposal=nil,rule.label,false,nil
-    local lo,hi=math.max(w.first,rule.after+1,hit-3), math.min(w.total,hit+10)
+    if not hit then return end
+    w.rule,w.matched,w.config,w.proposal=nil,rule.label,false,nil
+    local lo=math.max(w.first,rule.after+1,hit-3)
+    local hi=rule.kind=="timeout" and hit or math.min(w.total,hit+10)
     w.hit=excerpt(w,lo,hi)
-    local id="ask-watch-"..s.token
-    local body=t("ui_watch_notification")
-    if cx.notify and cx:notify({id=id,title="Ask",body=body,pane=s.source.pane}) then w.noticeId=id
-    elseif cx.session:focused()~=s.chat then cx:toast("warning",body,t("chat_resume")) end
-    if rule.auto then
-        if s.screenOff or not w.hit or w.gap or lineAt(w,hit)=="ERROR "..t("hidden") then w.result=t("ui_watch_local_only")
-        else analyze(s,cx,w,refresh) end
-    end
+    notify(s,cx,w,t("ui_watch_notification"))
+    if rule.auto and (s.screenOff or not w.hit or rule.incomplete or lineAt(w,hit)=="ERROR "..t("hidden")) then
+        w.result=t("ui_watch_local_only")
+    elseif rule.smart and rule.kind~="timeout" and not rule.incomplete then
+        complete(s,cx,w,{lo=lo,hit=hit,expires=tern.now()+3000,auto=rule.auto},done,refresh,lineAt,excerpt)
+    elseif rule.auto then analyze(s,cx,w,refresh) end
 end
 
 return R

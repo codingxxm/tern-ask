@@ -1,0 +1,27 @@
+size 990 660 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "/"
+plugins expect "Watch output and alerts"
+key Down
+key Tab
+plugins expect "/scroll"
+key Control+u
+type "/templ"
+plugins expect "Troubleshooting templates"
+key Enter
+plugins expect "Apollo startup failure"
+key Escape
+plugins expect "Recent screen"
+type "/"
+plugins expect "Watch output and alerts"
+click "[data-id='dock.composer.suggest.help.more']"
+plugins expect "Sharing"
+shot narrow
+key Escape
+key Control+u
+type "explain vite@5"
+key Enter
+plugins expect "Answer 1 in local"

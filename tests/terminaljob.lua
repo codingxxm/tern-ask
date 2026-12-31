@@ -197,11 +197,27 @@ job:detach()
 check(#st.writes == 1, "detach never sends Ctrl+C")
 check(job:interrupt(cx) == false, "detached job cannot interrupt")
 
--- 5e. Startup timeout fires if pane never prints BEGIN (e.g. stuck in vim or menu).
+-- A delayed loader never sends the script. A submitted command, however,
+-- stays under read-only observation when a flood evicts its BEGIN.
+timers = {}
+cx, st = makeCx({})
+for i=1,600 do st.lines[i]="burst "..i end
+evs = {started = 0, outputs = {}}
+handlers.uncertain = function(msg) evs.uncertain=msg end
+job=terminaljob.start(77,"seq 1 1000",marker,handlers,cx)
+lastTimer(150).fn(cx)
+lastTimer(15000).fn(cx)
+check(evs.uncertain and not evs.err and not evs.done and #evs.outputs==0,"no fabricated failure or output")
+check(not job:interrupt(cx) and #st.writes==1,"uncertain startup stays read-only")
+st.lines={"last output",marker..":E:0"}
+lastTimer(150).fn(cx)
+check(evs.done and evs.done.code==0 and evs.done.txt:find("last output",1,true) and #st.writes==1,"late END completes")
+handlers.uncertain=nil
+-- The loader timed out before it could safely receive the script.
 timers = {}
 cx, st = makeCx({"Opt> "})
 evs = {started = 0, outputs = {}, done = nil, err = nil}
-job = terminaljob.start(77, "uname", marker, handlers, cx)
+job = terminaljob.start(77, longScript, marker, handlers, cx)
 lastTimer(15000).fn(cx)
 check(evs.err and evs.err:find("空闲 Shell", 1, true) ~= nil, "startup timeout reports clear guidance")
 

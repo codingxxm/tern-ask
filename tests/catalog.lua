@@ -17,11 +17,13 @@ for k in pairs(zh) do assert(en[k], "missing in en.json: " .. k) end
 
 -- Audit key usage across all .luau files so there are no undefined or dead keys.
 local sources = {
-    "documents.luau",
+    "completion.luau",
+    "blocks.luau",
+    "documents.luau", "followqueue.luau",
     "sources.luau", "sourceui.luau", "panes.luau",
     "journal.luau", "journalui.luau", "playbooks.luau",
     "attachments.luau", "background.luau", "context.luau", "detect.luau", "host.luau",
-    "monitor.luau", "watchui.luau", "watchgroups.luau", "watchrules.luau", "i18n.luau", "localjob.luau", "remote.luau", "routing.luau",
+    "monitor.luau", "watchui.luau", "watchgroups.luau", "watchwindows.luau", "watchrules.luau", "i18n.luau", "localjob.luau", "remote.luau", "routing.luau",
     "rpc.luau", "sshhosts.luau", "target.luau", "terminaljob.luau", "terminalstate.luau", "window.luau",
 }
 local used = {}

@@ -1,0 +1,27 @@
+size 1420 780 1
+locale en
+ready
+run "export PS1='user@laptop:/Users/demo/project$ '; clear" done
+key Meta+Enter
+plugins expect "Local background"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+plugins expect "login directory"
+type "execute"
+key Enter
+plugins expect "Allow once"
+plugins expect "login directory"
+key Control+Enter
+plugins expect "Result 1 ok"
+plugins expect "test-ok"
+type "/cwd /tmp"
+key Enter
+plugins expect "Directory /tmp"
+type "diagnose"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Result 2 ok"
+plugins expect "/tmp"
+shot explicit-cwd

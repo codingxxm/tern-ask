@@ -1,0 +1,24 @@
+# Confirm that older turns remain available when current UI rows wrap.
+size 1350 780 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "before the window"
+key Enter
+plugins expect "Answer 1 in local"
+@fill-history@
+type "after the window"
+key Enter
+plugins expect "Answer 2 in local"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+plugins expect "2 turns"
+click "[data-id='main.record1.show_1']"
+plugins expect "before the window"
+plugins expect "after the window"
+shot archived

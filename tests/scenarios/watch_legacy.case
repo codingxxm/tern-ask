@@ -1,0 +1,15 @@
+size 1160 720 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "Analyze errors and notify me"
+key Enter
+plugins expect "Review alert"
+plugins expect "Send filtered match to AI once"
+key Escape
+plugins expect "Watch output"
+type "Tell me why this error appeared"
+key Enter
+plugins expect "Answer 1 in local"
+shot legacy

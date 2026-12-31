@@ -1,0 +1,30 @@
+# A recurrence is still revocable during the short post-match interval.
+size 1350 820 1
+locale en
+ready
+run @stream-directory@ done
+run "echo ERROR alert-sample > stream.log && clear" done
+run "tail -f stream.log"
+wait 500
+key Meta+Enter
+plugins expect "Read-only"
+type "/watch alert auto repeat"
+key Enter
+plugins expect "Send filtered match to AI once"
+type "emit after gap"
+key Enter
+plugins expect "Appended after gap"
+plugins expect "Collecting nearby output"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Sharing & permissions"
+click "[data-id='dock.composer.attachments.permissions']"
+plugins expect "Revoke one-shot analysis"
+click "[data-id='dock.composer.attachments.permwatch']"
+plugins expect "Analysis by opt-in only"
+key Escape
+wait 3500
+plugins expect "Automatic analysis stopped."
+shot revoked
+click 120 420
+key Control+c
+finished

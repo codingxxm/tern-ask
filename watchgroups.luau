@@ -11,7 +11,7 @@ local function rank(v)
     if type(v)=="string" then return severity[v:upper()] or chinese[v] end
 end
 
-function G.level(row,decode)
+local function severityOf(row,decode)
     if row:match("^%s*{") then
         if decode then
             local ok, data=pcall(decode,row)
@@ -39,7 +39,8 @@ function G.level(row,decode)
         if row:find("["..word.."]",1,true) or row:find("【"..word.."】",1,true)
             or row:find("^%s*"..word.."[:%s]") or row:find("^%s*"..word.."：") then return level end
     end
-    if row:match("^%s*[%w_.$]+Exception%f[%W]") or row:match("^Traceback %(") then return 1 end
+    if row:match("^%s*[%w_.$]+Exception%f[%W]") or row:match("^%s*[%w_.$]+Error%f[%W]")
+        or row:match("^%s*Caused by:") or row:match("^%s*Traceback %(") then return 1 end
     return 5
 end
 
@@ -48,6 +49,13 @@ local function signature(row)
     if not stamp then stamp,body = row:match("^%s*%[?(%d%d%d%d%-%d%d%-%d%d[T ]%d%d:%d%d:%d%d[.,]?%d*[+-]%d%d:?%d%d)%]?%s+(.+)$") end
     if not stamp then stamp,body = row:match("^%s*%[?(%d%d:%d%d:%d%d[.,]?%d*)%]?%s+(.+)$") end
     return body or row, stamp
+end
+
+-- All entry points classify the same body, including JSON following an ISO
+-- timestamp. A field named "error" does not make a record an error.
+function G.level(row,decode)
+    local body=signature(row)
+    return severityOf(body,decode)
 end
 
 local function continuation(row)
@@ -69,6 +77,13 @@ local function normalize(message)
         if field=="traceid" or field=="requestid" then return key..sep.."*" end
         return key..sep..val
     end))
+end
+
+-- A streaming rule cannot wait indefinitely for stack frames. Compare
+-- sanitized error headlines without volatile timestamps and correlation IDs.
+function G.errorKey(row,decode)
+    local body=signature(row)
+    if severityOf(body,decode)==1 then return normalize(body) end
 end
 
 -- Finish reading an exception before grouping its heading. Differing causes
@@ -101,7 +116,7 @@ function G.build(w, lineAt, t)
         local row = lineAt(w,i)
         if row ~= hidden then
             local body,stamp = signature(row)
-            local level = G.level(body,w.decode)
+            local level = severityOf(body,w.decode)
             local key,label,last = event(w,lineAt,i,body,level)
             local bucket = indexed[key]
             if not bucket then
@@ -184,7 +199,7 @@ function G.trend(w,stats,now,arrival,t)
     local split,begin=now-60000,now-120000
     local counts={{0,0,0},{0,0,0}}
     local known,added,details=0,0,{}
-    local partial=begin<w.started or w.gap or w.changed or (w.droppedAt and w.droppedAt>begin)
+    local partial=begin<w.started or (w.gap and (not w.gapAt or w.gapAt>begin)) or w.changed or (w.droppedAt and w.droppedAt>begin)
         or (w.delayedAt and w.delayedAt>begin) or now-(w.lastSample or now)>5000
     for _,b in ipairs(stats.buckets) do
         local old,current,first,last=0,0

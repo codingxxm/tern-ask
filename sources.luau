@@ -4,7 +4,7 @@ local t = require("./i18n")
 local remote = require("./remote")
 local detect = require("./detect")
 local panes = require("./panes")
-local M = {}
+local M = {mentions=panes.mentions}
 local pageSize, byteLimit = 80, 12000
 
 -- These observations stay in the controller and never become model input.
@@ -14,6 +14,7 @@ local function observe(cx, id)
     local run = type(p.running) == "table" and p.running or {}
     local last = type(p.last) == "table" and p.last or {}
     return {id=id, kind=p.kind, program=p.program, line=run.line or "", ms=run.ms or 0,
+        promptReady=p.kind=="terminal" and p.at_prompt, busy=p.busy,
         last=last.line, status=last.status, took=last.took_ms, cwd=p.cwd}
 end
 
@@ -39,8 +40,11 @@ end
 
 -- Ignore the login line, closed sessions and traffic from previous hosts.
 -- Fail conservatively on nested SSH, container launches and host changes.
-local function scoped(lines, running)
+local function scoped(lines, running, pane)
     local first, id = detect.scope(lines,running)
+    -- The prompt may be the first sign of an account change. Establish
+    -- the boundary before removing the shell editor from the preview.
+    if pane then lines=remote.outputRows(lines,pane.promptReady,pane.busy,running) end
     local out = {}
     for i=first,#lines do table.insert(out,lines[i]) end
     local body, clipped = remote.context(out, "", 2000, 262144)
@@ -50,12 +54,11 @@ local function scoped(lines, running)
     return rows, first > 1 or clipped, id and id.user.."@"..id.host
 end
 
+local groups = require("./watchgroups")
+local tern = require("tern")
 local function isError(line)
-    local value = line:lower()
-    return value:find("%f[%a]error%f[%A]") or value:find("%f[%a]fatal%f[%A]")
-        or value:find("exception",1,true) or value:find("caused by:",1,true)
-        or value:find("traceback",1,true) or value:find("panic:",1,true)
-        or value:find("错误",1,true) or value:find("异常",1,true)
+    -- The frozen attachment can prefix a row with its original line number.
+    return groups.level((line:gsub("^%d+  ", "")), tern.json and tern.json.decode) == 1
 end
 
 local function filter(rows, term)
@@ -120,6 +123,13 @@ local function page(r, query)
         for i=a,b do if not matches or matches[i] then return true end end
         return false
     end
+    -- Paging moves within a result. A fresh capture must re-run the
+    -- original predicate, never widen a reviewed search to all output.
+    if query~="older" and query~="newer" and query~="earliest" and query~="latest" then
+        r.query=query
+    elseif r.matches and r.query and r.query:match("errors$") and not r.query:match("^find ") then
+        if query=="earliest" or query=="latest" then r.query=query.." errors" end
+    end
     r.start, r.stop, r.matches = start, stop, matches
     local title = t("ui_sources_range",{first=tostring(start),last=tostring(stop),total=tostring(total)})
         .. " · " .. t("ui_sources_frozen",{number=tostring(r.number)})
@@ -133,7 +143,7 @@ local function history(s,cx,query)
     if not pane or pane.kind ~= s.source.kind then return nil, "ui_sources_stale" end
     local data = cx.session:read(pane.id,{scrollback=true, lines=2000, max_chars=64000})
     if not data or data.surface or type(data.lines) ~= "table" then return nil, "ui_sources_missing" end
-    local rows, clipped = scoped(data.lines,pane.line)
+    local rows, clipped = scoped(data.lines,pane.line,pane)
     s.scrollNumber = (s.scrollNumber or 0)+1
     local r = {rows=rows, number=s.scrollNumber, clipped=clipped or (data.more or 0)>0,
         proof={panes={pane}, epoch=s.routeEpoch, ticket=s.modeTicket}}
@@ -143,8 +153,21 @@ local function history(s,cx,query)
     return r
 end
 
+-- Metadata only. Do not call read() for completion, even on the source.
+function M.paneLabels(s,cx)
+    local labels={}
+    if not s.screenOff then
+        local r=panes.open(s,cx,nil,observe)
+        for _,item in ipairs(r and r.list or {}) do
+            if #labels==128 then break end
+            labels[#labels+1]={id=tostring(item.meta.id),label=item.label}
+        end
+    end
+    return labels
+end
+
 function M.restricted(a)
-    return a and (a.kind == "scroll" or a.kind == "panes")
+    return a and (a.kind == "scroll" or a.kind == "panes" or a.kind=="blocks")
 end
 
 -- Review actions run under the normal idle/focus/mode ticket checks.
@@ -162,6 +185,8 @@ function M.action(s,cx,action,query,draft)
             s.attachment = a
             if a.kind=="none" then s.sourceProof=nil end
         end
+    elseif action == "srcblocks" then
+        r,problem=require("./blocks").open(s,cx,observe(cx,s.source.pane),scoped)
     elseif action == "srcpanes" then
         r,problem = panes.open(s,cx,query,observe)
     elseif action == "srcscroll" then
@@ -174,12 +199,21 @@ function M.action(s,cx,action,query,draft)
                 r, problem = nil, "ui_sources_stale"
             end
         else
-            r, problem = history(s,cx,query or "")
+            local refresh = r and r.rows and not query and r.query
+            r, problem = history(s,cx,query or refresh or "")
+            if refresh and problem=="ui_sources_missing" then
+                -- Do not expose the previous preview or allow Attach after
+                -- the corresponding matches rolled out of the terminal.
+                r={rows={},query=refresh,view={title=t(problem),empty=true}}
+                problem=nil
+            end
         end
     elseif not r or not valid(s,cx,r.proof) then
         r,problem = nil,"ui_sources_stale"
     elseif action == "srcconfirm" and r.view.preview then
         s.attachment, s.sourceProof, r = r.view.preview, r.proof, nil
+    elseif r.blocks then
+        problem=require("./blocks").action(s,r,action)
     elseif r.list then
         problem = panes.action(r,cx,action,scoped)
     elseif r.rows then
@@ -218,6 +252,7 @@ end
 
 -- Slash commands, search terms, and pre-confirmation questions stay local.
 function M.request(s,cx,q,private,rev)
+    local blockCommand = q == "/blocks"
     local historyCommand = q == "/scroll" or q:match("^/scroll%s")
     local paneCommand = q == "/panes" or q:match("^/panes%s") or q == "@"
     local a = s.attachment
@@ -226,16 +261,22 @@ function M.request(s,cx,q,private,rev)
     local hint = (not a or a.kind == "live") and not s.sourceReview and not s.screenOff and (q:find("更早的日志",1,true)
         or earliest or q:lower():find("earlier terminal output",1,true))
     if private then
-        if historyCommand or paneCommand then cx:toast("warning",t("ui_sources_link")); return true end
+        if historyCommand or paneCommand or blockCommand then cx:toast("warning",t("ui_sources_link")); return true end
         M.clear(s)
         return false
     end
-    local refs = not historyCommand and (paneCommand or q:sub(1,1) ~= "/") and panes.mentions(q,cx,paneCommand)
+    local refs = not historyCommand and (paneCommand or q:sub(1,1) ~= "/") and panes.mentions(q,cx,paneCommand,s.sourceProof and s.sourceProof.aliases)
     if paneCommand or (refs and not (a and a.kind == "panes" and panes.matches(s.sourceProof,refs))) then
         if cx.session:focused() == s.chat and s.modeTicket and (not rev or rev == (s.attachRev or 0)) then
             local question
             if not paneCommand then question=q end
             M.action(s,cx,"srcpanes",refs,question)
+        end
+        return true
+    end
+    if blockCommand then
+        if cx.session:focused()==s.chat and s.modeTicket and (not rev or rev==(s.attachRev or 0)) then
+            M.action(s,cx,"srcblocks")
         end
         return true
     end

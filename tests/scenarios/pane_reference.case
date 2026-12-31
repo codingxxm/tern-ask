@@ -1,0 +1,41 @@
+# The chooser reads no other screen until Preview selected.
+size 1540 1100 1
+locale zh-CN
+ready
+run "clear; echo stream-A" done
+split right
+ready
+run "clear; echo stream-B" done
+key Meta+Enter
+plugins expect "本地后台执行"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "@ 多终端"
+click "[data-id='dock.composer.attachments.srcpanes']"
+plugins expect "多终端对比"
+click "[data-id='dock.composer.attachments.srcpick1']"
+plugins expect "已选 1/4"
+click "[data-id='dock.composer.attachments.srcpick2']"
+plugins expect "已选 2/4"
+shot choose
+click "[data-id='dock.composer.attachments.srcread']"
+plugins expect "stream-A"
+plugins expect "stream-B"
+plugins expect "仅本轮附加"
+shot previews
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "@ 多终端"
+click "[data-id='dock.composer.attachments.pane1']"
+wait 300
+shot tags
+type "仅分析@2的日志"
+key Enter
+plugins expect "多终端对比"
+plugins expect "已选 1/4"
+plugins expect "仅分析@2的日志"
+shot recheck
+click "[data-id='dock.composer.attachments.srcread']"
+plugins expect "stream-A"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "@ 多终端"
+key Enter
+plugins expect "Verified corrected reference"

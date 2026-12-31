@@ -1,0 +1,28 @@
+# Reauthorizing after the sampler has resynchronized starts a fresh boundary.
+size 1340 780 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-started > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch"
+key Enter
+plugins expect "观察中"
+type "emit gap"
+key Enter
+plugins expect "Appended gap"
+plugins expect "采样可能有缺口"
+type "/watch alert auto error"
+key Enter
+plugins expect "等待匹配"
+type "emit after gap"
+key Enter
+plugins expect "Appended after gap"
+plugins expect "已触发"
+plugins expect "Verified isolated read-only alert"
+shot resumed
+click 120 420
+key Control+c
+finished

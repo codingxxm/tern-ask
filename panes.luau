@@ -17,13 +17,17 @@ end
 
 -- Prefer a complete known alias, including non-ASCII names, before
 -- stripping adjacent Chinese prose. Unknown @annotations stay in chat.
-function M.mentions(q, cx, explicit)
+function M.mentions(q, cx, explicit, known)
     if not q:find("@",1,true) then return nil end
     local aliases = {}
     local function add(value)
         local key = name(value)
         if key then aliases[key:lower()]=true end
     end
+    -- Recognize aliases from the preview even if a tab was renamed or
+    -- closed between approval and submission. Never downgrade a stale
+    -- reference into an ordinary question with unrelated evidence.
+    for alias in pairs(known or {}) do aliases[alias] = true end
     if cx and cx.session.tabs and cx.session.panes then
         for _,tab in ipairs(cx.session:tabs()) do add(tab.name) end
         for _,p in ipairs(cx.session:panes()) do
@@ -53,9 +57,8 @@ end
 
 function M.matches(proof,refs)
     if not proof or not proof.names then return false end
-    -- A user-confirmed manual selection supersedes ambiguous aliases in
-    -- this exact set of references. Never resolve the chosen IDs again.
-    if proof.refs == table.concat(refs," ") then return true end
+    -- Match the current frozen parts only. Even the original question
+    -- must be checked again after a preview edit or a removal.
     for _, ref in ipairs(refs) do
         if not proof.names[ref] then return false end
     end
@@ -74,6 +77,11 @@ local function refresh(r)
         selected=count, title=t("ui_sources_count",{count=tostring(count), limit=tostring(maxSelected)})}
 end
 
+local function index(proof, id, alias)
+    proof.names[tostring(id)] = true
+    if alias and not alias:match("^%d+$") then proof.names[alias:lower()] = true end
+end
+
 local function bind(r)
     local proof = r.proof
     proof.panes, proof.names = {}, {}
@@ -81,8 +89,7 @@ local function bind(r)
         if item.checked then
             local data = item.meta
             table.insert(proof.panes,data)
-            proof.names[tostring(data.id)] = true
-            if item.alias then proof.names[item.alias:lower()] = true end
+            index(proof, data.id, item.alias)
         end
     end
     refresh(r)
@@ -90,7 +97,7 @@ end
 
 function M.open(s,cx,refs,observe)
     local r = {list={}, offset=0, proof={epoch=s.routeEpoch, ticket=s.modeTicket}}
-    r.proof.refs = refs and table.concat(refs," ")
+    r.proof.aliases = {}
     local tabs = {}
     for _, tab in ipairs(cx.session:tabs()) do tabs[tab.id]=name(tab.name) end
     local ids = {}
@@ -108,6 +115,7 @@ function M.open(s,cx,refs,observe)
                 ids[tostring(meta.id)]=item
                 if alias and not alias:match("^%d+$") then
                     local ref = alias:lower()
+                    r.proof.aliases[ref] = true
                     if ids[ref] ~= nil then ids[ref] = false else ids[ref] = item end
                 end
             end
@@ -155,8 +163,18 @@ end
 function M.remove(proof,id)
     for i,p in ipairs(proof.panes) do
         if p.id==id then
+            local alias=proof.parts[id].alias
+            if alias and not alias:match("^%d+$") then
+                proof.removed=proof.removed or {}
+                proof.removed[alias:lower()]=true
+            end
             table.remove(proof.panes,i)
             proof.parts[id]=nil
+            proof.names={}
+            for _,kept in ipairs(proof.panes) do index(proof,kept.id,proof.parts[kept.id].alias) end
+            -- A removed name can also belong to a different pane.
+            -- Request a fresh review before resolving it to a survivor.
+            for label in pairs(proof.removed or {}) do proof.names[label]=nil end
             if #proof.panes==0 then return {kind="none",readOnly=true} end
             return combine(proof)
         end
@@ -173,7 +191,7 @@ local function preview(r,cx,scoped)
             local p = item.meta
             local data = cx.session:read(p.id,{scrollback=false,lines=60,max_chars=8000})
             if not data or data.surface or type(data.lines)~="table" then return "ui_sources_missing" end
-            local filtered, isolated, identity = scoped(data.lines,p.line)
+            local filtered, isolated, identity = scoped(data.lines,p.line,p)
             local text, cut = remote.context(filtered,"",60,cap)
             if not text:find("%S") then return "ui_sources_missing" end
             parts[p.id]={text="["..item.label.."]\n"..text,alias=item.alias,identity=identity,

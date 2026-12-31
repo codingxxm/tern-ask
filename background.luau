@@ -107,7 +107,7 @@ function M.start(target, cwd, script, marker, handlers, ctx)
                 h.error((diagnostic or t("ssh_connect"))
                     .. t("ssh_unsent"), cx)
             elseif r.status < 0 or r.status == 255 then
-                h.error(t("ssh_lost"), cx)
+                h.error(t("ssh_lost"), cx, output())
             else
                 h.done(output(), r.status, cx)
             end

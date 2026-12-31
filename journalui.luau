@@ -18,6 +18,119 @@ local function line(value, style)
     return ui.node("text", {wrap="char", spans={ui.span(value, style or "muted")}})
 end
 
+-- Search the transcript already delivered to this host. The filter never
+-- reaches the model or the history store. Each hit is a distinct message.
+local function results(s)
+    local input = s.journalSearch
+    local query = input.draft:lower()
+    local matches, selected, user = {}, nil, nil
+    for index, r in ipairs(s.rows) do
+        if r.kind == "user" then user = r end
+        if r.kind == "user" or r.kind == "text" or r.kind == "tool" or r.journalIndex then
+            local text = r.kind == "tool" and (r.command or "") .. "\n" .. (r.output or "") or r.text or ""
+            local at = query == "" and 1 or text:lower():find(query,1,true)
+            if at then
+                table.insert(matches,{r=r,text=text,index=index,at=at,user=user})
+                if index == input.index then selected = #matches end
+            end
+        end
+    end
+    return matches, selected or #matches
+end
+
+local function step(s, delta)
+    local matches, at = results(s)
+    local input = s.journalSearch
+    input.retry=nil
+    if #matches > 0 then input.index = matches[(at-1+delta)%#matches+1].index end
+end
+
+local function live(s, b)
+    local j, input, main, controls = s.journal, s.journalSearch, {}, {}
+    if j.returning then
+        table.insert(main,line(t("ui_history_leaving")))
+        table.insert(controls,row("returning",{b("back",t("ui_history_cancel")),b("restore",t("ui_history_return"),true)}))
+    else
+        local matches, at = results(s)
+        local hit = matches[at]
+        local buttons = {b("back",t("ui_history_back"))}
+        if hit then
+            local kind = hit.r.kind
+            local author = kind=="tool" and t("ui_history_command") or kind=="user" and t("ui_you") or "Ask"
+            local label = t("ui_history_result",{i=tostring(at),n=tostring(#matches)})
+            table.insert(main, line(t("ui_history_live") .. " · " .. label .. " · " .. author, "strong"))
+            local text, found, n = hit.text, hit.at, #input.draft
+            local f = utf8.offset(text,0,math.max(1,found-520))
+            local l = utf8.offset(text,0,math.min(#text+1,found+n+1000))
+            local spans = {ui.span((f>1 and "…" or "")..text:sub(f,found-1))}
+            if n>0 then table.insert(spans,ui.span(text:sub(found,found+n-1),"strong accent")) end
+            table.insert(spans,ui.span(text:sub(found+n,l-1)..(l<=#text and "…" or "")))
+            table.insert(main,ui.node("text",{wrap="char",spans=spans}))
+            local suffix = "_"..hit.index
+            if hit.user and hit.user.journalSkip then
+                table.insert(main,line(t("ui_history_private_turn")))
+            elseif input.retry == hit.index and hit.user then
+                local r = hit.user.receipt
+                table.insert(main,line(t("ui_history_hint")))
+                if r and r.text and not r.expired then
+                    table.insert(main,line(r.at .. " · " .. r.source))
+                    table.insert(main,ui.node("code",{lang="text",wrap=true,text=r.text}))
+                    table.insert(buttons,b("original"..suffix,t("ui_history_useold"),true))
+                elseif r and r.expired then
+                    table.insert(main,line(t("ui_receipt_expired"),"warning"))
+                end
+                table.insert(buttons,b("fresh"..suffix,t("ui_history_fresh")))
+                table.insert(buttons,b("reask"..suffix,t("ui_history_detach")))
+            else
+                if #matches>1 then
+                    table.insert(buttons,b("prev",t("ui_history_prev")))
+                    table.insert(buttons,b("next",t("ui_history_next")))
+                end
+                table.insert(main,line(t("ui_history_hint")))
+                if hit.user then table.insert(buttons,b("retry",t("ui_history_reask"))) end
+                table.insert(buttons,b("fork"..suffix,t("ui_history_fork"),true))
+            end
+        else
+            table.insert(main,line(t(input.draft=="" and "ui_history_search_empty" or "ui_history_no_match")))
+        end
+        if not input.focused then
+            s.cx:frame({{"focus",M.editor}})
+            input.focused=true
+        end
+        table.insert(controls,ui.node("editor",{key="filter",text=input.draft,cursor=input.cursor,
+            placeholder=t("ui_history_live_filter"),maxLines=1,sendable=true}))
+        table.insert(controls,row("current",buttons))
+    end
+    return {main=ui.col(main),dock=ui.col({ui.node("col",{key="history",gap="xs"},controls)})}
+end
+
+local function handoff(s, b)
+    local j, field = s.journal, s.journalSearch
+    local u, total = j.usage, #j.handoff
+    local main, buttons = {}, {b("back",t("ui_history_back"))}
+    table.insert(main,line(t("ui_handoff_usage",{n=tostring(u.total)}),"strong"))
+    table.insert(main,line(t("ui_handoff_sizes",{chat=tostring(u.chat),screen=tostring(u.screen),
+        files=tostring(u.files),tools=tostring(u.tools)})))
+    if u.pending>0 then table.insert(main,line(t("ui_handoff_now",{n=tostring(u.pending)}))) end
+    table.insert(main,line(u.tokens and t("ui_handoff_tokens",{n=tostring(u.tokens)}) or t("ui_handoff_bytes")))
+    local i = field.index or total
+    local record = j.handoff[i]
+    if not record then
+        table.insert(main,line(t("ui_history_empty_chat")))
+    else
+        table.insert(main,line(t("ui_handoff_section",{i=tostring(i),n=tostring(total),host=record.host}),"strong accent"))
+        table.insert(main,line(record.question,"strong"))
+        for part in record.answer:gmatch("[^\n]+") do table.insert(main,line(part,"")) end
+        for _, check in ipairs(record.checks) do table.insert(main,line(check)) end
+        table.insert(main,line(t("ui_handoff_preview")))
+        if i>1 then table.insert(buttons,b("prev",t("ui_history_prev"))) end
+        if i<total then table.insert(buttons,b("next",t("ui_history_next"))) end
+        table.insert(buttons,b("copy",t("ui_handoff_copy")))
+        table.insert(buttons,b("digest_"..i,t("ui_handoff_start"),true))
+    end
+    return {main=ui.col(main),dock=ui.col({ui.node("col",{key="history"},{row("handoff",buttons)})})}
+end
+
 local function send(s, deliver, action, index, text)
     s.switching, s.menu, s.confirmHistory = true, false, nil
     deliver(s, {op="journal", ticket=s.modeTicket, revision=s.journal and s.journal.revision, action=action, index=index, text=text})
@@ -25,6 +138,8 @@ end
 
 function M.find(s, deliver, text)
     if not s.switching and s.journal and not s.journal.selected then
+        if s.journal.live then return step(s,1) end
+        if s.journal.returning or s.journal.handoff then return end
         if s.journal.templates then
             -- Never persist on Enter. Only the explicit Save button writes.
             return
@@ -35,10 +150,38 @@ end
 
 function M.action(s, name, deliver)
     if not s.journal then
-        if s.menu and (name == "open" or name == "export" or name == "templates") then send(s, deliver, name) end
+        local current = name:match("^current_(%d+)$")
+        if name=="current" or current then
+            send(s,deliver,"current",tonumber(current))
+        elseif s.menu and (name == "open" or name == "export" or name == "templates" or name == "summary" or name == "return") then
+            send(s, deliver, name)
+        end
         return
     end
     local j = s.journal
+    if j.handoff then
+        local field=s.journalSearch
+        local i=field.index or #j.handoff
+        local record=j.handoff[i]
+        if name=="prev" and i>1 then field.index=i-1; return end
+        if name=="next" and i<#j.handoff then field.index=i+1; return end
+        if name=="copy" and record then
+            local lines = {record.host.." · "..record.question,record.answer}
+            for _,check in ipairs(record.checks) do table.insert(lines,check) end
+            s.cx:copy(table.concat(lines,"\n"))
+            s.cx:toast("success",t("ui_handoff_copied"))
+            return
+        end
+    end
+    if j.live then
+        if name=="prev" then return step(s,-1) end
+        if name=="next" then return step(s,1) end
+        if name=="retry" then
+            local matches, at = results(s)
+            s.journalSearch.retry=matches[at] and matches[at].index
+            return
+        end
+    end
     local action, index = name:match("^(%a+)_(%d+)$")
     action, index = action or name, tonumber(index)
     if name == "store" and j.editing then return send(s, deliver, "store", nil, s.journalSearch.draft) end
@@ -70,7 +213,7 @@ function M.update(s, j)
     if not j then
         s.journalSearch, s.hasComposer = nil, false
     elseif not s.journalSearch or not s.journal or j.query ~= s.journal.query or j.editing ~= s.journal.editing then
-        s.journalSearch = {draft=j.query, cursor=0, cx=s.cx}
+        s.journalSearch = {draft=j.query, index=j.index, cursor=0, cx=s.cx}
         for _, cp in utf8.codes(j.query) do
             s.journalSearch.cursor = s.journalSearch.cursor + (cp > 65535 and 2 or 1)
         end
@@ -128,6 +271,8 @@ function M.view(s)
     local j = s.journal
     local function b(key, label, primary) return button(s, key, label, primary) end
     local main, controls = {}, {}
+    if j.handoff then return handoff(s,b) end
+    if j.live or j.returning then return live(s,b) end
     if j.templates then return plans(s, b) end
     local active = j.selected
     if active then

@@ -1,0 +1,47 @@
+size 1440 860 1
+locale zh-CN
+ready
+run "echo first-pane-only" done
+key Meta+Enter
+plugins expect "本地后台执行"
+type "/"
+plugins expect "观察日志与提醒"
+plugins expect "Tab 补全"
+shot commands
+type "日志"
+plugins expect "观察日志与提醒"
+key Tab
+plugins expect "/watch"
+key Control+u
+type "/权限"
+plugins expect "分享与权限"
+click "[data-id='dock.composer.suggest.row1.choose']"
+plugins expect "允许申请执行"
+key Escape
+plugins expect "最近 60 行"
+type "/Apollo"
+plugins expect "Apollo 启动失败"
+shot plans
+click "[data-id='dock.composer.suggest.row1.choose']"
+plugins expect "核对生效的 Spring Profile"
+plugins expect "发送排查请求"
+key Escape
+plugins expect "排障模板"
+key Escape
+plugins expect "最近 60 行"
+type "仅分析@"
+plugins expect "Tab 插入编号"
+plugins expect "@2"
+shot pane
+click "[data-id='dock.composer.suggest.row1.choose']"
+plugins expect "仅分析@2"
+type "日志"
+key Enter
+plugins expect "多终端对比"
+plugins expect "已选 1/4"
+click "[data-id='dock.composer.attachments.srcread']"
+plugins expect "first-pane-only"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "@ 多终端"
+key Enter
+plugins expect "Approved from candidate"

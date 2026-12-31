@@ -4,6 +4,8 @@ package.loaded["./target"] = dofile("target.luau")
 package.loaded["./detect"] = dofile("detect.luau")
 package.loaded["./remote"] = dofile("remote.luau")
 package.loaded["./panes"] = dofile("panes.luau")
+package.loaded["./watchgroups"] = dofile("watchgroups.luau")
+package.loaded.tern = {}
 local src = dofile("sources.luau")
 local s = {source={pane=10,kind="terminal"}, modeTicket="A", chat=11, routeEpoch=1}
 local p = {kind="terminal",program="zsh",running={line="ssh fixture",ms=90}}
@@ -35,6 +37,18 @@ src.action(s,cx,"srccancel")
 assert(not s.sourceReview and not s.attachment)
 assert(src.request(s,cx,"/scroll find TEST-record-32",false))
 assert(has("test-record-32") and not has("test-record-128"))
+local original=rows[40]
+rows[40]="test-record-32-NEW"
+src.action(s,cx,"srcscroll")
+assert(has("test-record-32-NEW") and not has("test-record-128"))
+local originalRows=rows
+rows={"all matches gone"}
+src.action(s,cx,"srcscroll")
+assert(s.sourceReview.view.empty and not s.sourceReview.view.preview)
+rows=originalRows
+rows[40]=original
+src.action(s,cx,"srcscroll")
+assert(has("test-record-32") and not has("test-record-128"))
 assert(src.request(s,cx,"/scroll 2-5",false))
 assert(has("E105") and not has("example.Main"))
 local expected = preview()
@@ -54,6 +68,8 @@ assert(src.request(s,cx,"/scroll find not-found",false) and not s.sourceReview)
 rows={"old-user@node1:/tmp$ echo excluded","sensitive-old-output","ops@node2:~$ uptime","new-only"}
 assert(src.request(s,cx,"/scroll 200",false))
 assert(has("new-only") and not has("sensitive-old-output"))
+rows={"old-user@node1:/tmp$ echo excluded","sensitive-old-output","ops@node2:~$ unfinished"}
+assert(src.request(s,cx,"/scroll",false) and not s.sourceReview)
 rows={"laptop % ssh bastion","JumpServer welcome","SSH资源(2)","1. internal-a","Opt> 1","alice@node:/tmp$ pwd","current"}
 assert(src.request(s,cx,"/scroll",false) and has("current") and not has("internal-a"))
 s.routeEpoch=2
@@ -82,6 +98,8 @@ src.action(s,cx,"srcolder")
 assert(has("ERROR Database") and not has("INFO row 590\n"))
 src.action(s,cx,"srcearliest")
 assert(has("ERROR Database 1\n"))
+src.action(s,cx,"srcscroll")
+assert(has("ERROR Database 1\n") and not has("INFO row 10\n"))
 src.action(s,cx,"srccancel")
 print("Scrollback opt-in, local pagination, redaction, exceptions, literal search, range and stale review checks passed")
 -- Cross-terminal evidence is never implicit. Enumerating labels does not read outputs.
@@ -110,6 +128,9 @@ s.attachment=nil
 s.mode="ssh"
 s.target="node-A"
 local before=reads
+local labels=src.paneLabels(s,cx)
+assert(reads==before and #labels==3 and labels[1].id=="10")
+assert(not labels[1].line and not labels[2].label:find("secret%-title"))
 assert(not panes.mentions("user@host") and not src.request(s,cx,"normal",false))
 assert(table.concat(panes.mentions("对比@10和@12"),",")=="10,12")
 assert(table.concat(panes.mentions("Check @192.0.2.1 and @app-01."),",")=="192.0.2.1,app-01")
@@ -159,9 +180,22 @@ assert(s.attachment.tags[1].label=="Apollo" and s.attachment.tags[2].label=="Ngi
 assert(not src.request(s,cx,joined,false,s.attachRev))
 src.action(s,cx,"srcdrop10")
 assert(#s.attachment.tags==1 and not s.attachment.text:find("instance-A"))
-assert(not src.request(s,cx,joined,false,s.attachRev))
+-- An old assertion allowed the original question through with only
+-- Nginx attached. Require a new review for both name and ID references.
+local priorReads=reads
+assert(src.request(s,cx,joined,false,s.attachRev) and s.sourceReview.view.draft==joined)
+assert(reads==priorReads and s.sourceReview.view.selected==2)
+src.action(s,cx,"srccancel")
+assert(src.request(s,cx,"只看@10的输出",false,s.attachRev) and s.sourceReview.view.selected==1)
+assert(reads==priorReads)
+src.action(s,cx,"srccancel")
+tabs[1].name="renamed"
+assert(src.request(s,cx,"只看@Apollo的输出",false,s.attachRev) and s.sourceReview.view.selected==0)
+tabs[1].name="Apollo"
+src.action(s,cx,"srccancel")
+assert(not src.request(s,cx,"仅分析@Nginx",false,s.attachRev))
 output[12]={"ops@another:/tmp$ date","other"}
-assert(src.request(s,cx,joined,false,s.attachRev) and s.attachment.kind=="none")
+assert(src.request(s,cx,"仅分析@Nginx",false,s.attachRev) and s.attachment.kind=="none")
 tabs[2].name="Apollo"
 assert(src.request(s,cx,"对比@Apollo的日志",false) and s.sourceReview.view.selected==0)
 src.action(s,cx,"srcpick2")
@@ -170,6 +204,13 @@ src.action(s,cx,"srcconfirm")
 assert(not src.request(s,cx,"对比@Apollo的日志",false,s.attachRev))
 src.action(s,cx,"srcdrop12")
 assert(s.attachment.kind=="none" and not s.sourceProof)
+assert(src.request(s,cx,"/panes @10 @12",false))
+src.action(s,cx,"srcread")
+src.action(s,cx,"srcconfirm")
+src.action(s,cx,"srcdrop10")
+assert(src.request(s,cx,"看@Apollo的日志",false,s.attachRev) and s.sourceReview.view.selected==0)
+src.action(s,cx,"srccancel")
+assert(not src.request(s,cx,"看@12的日志",false,s.attachRev))
 print("Multi-pane explicit selection, @alias and @ID, preview, redaction, read-only and stale pane checks passed")
 
 -- Shared traces must span two explicitly selected pane bodies. A repeated

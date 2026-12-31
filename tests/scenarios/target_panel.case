@@ -1,0 +1,32 @@
+size 1350 760 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+click "[data-id='dock.composer.context']"
+plugins expect "Return to source"
+shot manual
+click "[data-id='dock.composer.target.options.target_release']"
+plugins expect "Local background"
+plugins expect "Terminal sharing off"
+type "inspect"
+key Enter
+plugins expect "Attached none sample=False dir=False"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+type "/ssh -"
+key Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.attachments.context']"
+plugins expect "Pause sharing and commands"
+click "[data-id='dock.composer.target.options.target_pause']"
+plugins expect "Read-only · commands disabled"
+plugins expect "Terminal sharing off"
+type "attempt while busy"
+key Enter
+plugins expect "Rejected unavailable tool"
+shot paused

@@ -1,5 +1,6 @@
 dofile("tests/catalog.lua")
 package.loaded["./watchgroups"] = dofile("watchgroups.luau")
+package.loaded["./watchwindows"] = dofile("watchwindows.luau")
 package.loaded["./watchrules"] = dofile("watchrules.luau")
 -- Run with Lua 5.4 from the package root. No network or real Tern session.
 local remote = dofile("remote.luau")
@@ -80,7 +81,7 @@ local rpc={start=function(cb, model, mode)
     startedMode=mode
     events=cb
     client={stop=function(self)self.stopped=true end,
-        prompt=function(_,q) return q=="Terminal question (JSON)\njson" end,
+        prompt=function(_,q) if cb.submitted then cb.submitted() end; return q=="Terminal question (JSON)\njson" end,
         result=function(self,id,text,err)self.out={id,text,err} end}
     return client
 end}
@@ -112,6 +113,11 @@ local overrides, bindings, installedBinding = {}, {["cmd+enter"]={"keep_quick","
 function cx.settings:keybinds() return overrides end
 function cx.actions:keys() return bindings end
 function cx.settings:bind(chord, actions)
+    if chord=="cmd+f" then
+        eq(table.concat(actions,","),"plugin.tern-ask.find,find")
+        overrides[chord] = actions
+        return
+    end
     eq(chord,"cmd+enter")
     installedBinding = table.concat(actions,",")
     overrides[chord] = actions
@@ -188,6 +194,7 @@ end
 local env = setmetatable({require=function(m)
     return package.loaded[m] or assert(({tern=mock,["./remote"]=remote,["./rpc"]=rpc,["./target"]=target,["./detect"]=detect,["./background"]=transport,["./routing"]=routing,["./localjob"]=localjob,["./terminaljob"]=terminaljob})[m])
 end},{__index=_G})
+package.loaded["./blocks"] = assert(loadfile("blocks.luau", "t", env))()
 package.loaded["./panes"] = assert(loadfile("panes.luau", "t", env))()
 package.loaded["./documents"] = dofile("documents.luau")
 package.loaded["./sources"] = assert(loadfile("sources.luau", "t", env))()
@@ -219,6 +226,15 @@ bindings["cmd+enter>x"]={"new_tab"}
 timers[0].f(cx)
 eq(installedBinding,nil)
 bindings["cmd+enter>x"]=nil
+bindings["cmd+f"]={"find"}
+overrides={["cmd+f"]="custom_find"}
+timers[0].f(cx)
+eq(overrides["cmd+f"],"custom_find")
+overrides={}
+timers[0].f(cx)
+eq(overrides["cmd+f"][1],"plugin.tern-ask.find")
+eq(calls.find.available(cx),false)
+bindings["cmd+f"],overrides,installedBinding=nil,{},nil
 eq(calls.ask.available(cx),true)
 pane.kind="plugin";eq(openFromCarly(cx),false);pane.kind="terminal"
 pane={kind="terminal",program="ssh",running={line="ssh fixture",ms=1000}}
@@ -283,6 +299,49 @@ local function finish(code, text)
     proc.opts.exit({status=code},cx)
     eq(view.phase,"working")
     eq(#sent,0)
+end
+do
+    local oldKV, oldJobs, oldProc = mock.kv, jobs, proc
+    jobs = {}
+    mock.kv={get=function() return nil end,set=function() end}
+    package.loaded["./playbooks"]=assert(loadfile("playbooks.luau","t",env))()
+    local function click(action)
+        receive({op="journal",ticket=view.modeTicket,revision=view.journal and view.journal.revision,
+            action=action},nil,cx)
+    end
+    for _,between in ipairs({false,true}) do
+        question("Logs","admin@fixture$")
+        events.tool("a","tail -n 2 app.log",cx)
+        event("approve",nil,view.ticket)
+        ready("tail -n 2 app.log")
+        finish(0,"logs here")
+        events.done(cx)
+        if between then
+            click("templates")
+            eq(view.journal.suggested~=nil,true)
+        end
+        prompt="app@fixture$"
+        click(between and "derive" or "templates")
+        eq(view.journal.suggested,nil)
+        eq(view.journal.editing,nil)
+        click("back")
+        event("close")
+    end
+    mock.kv, jobs, proc = oldKV, oldJobs, oldProc
+end
+do
+    question()
+    local first = timers[120000]
+    clock=clock+119900
+    events.text("still streaming",cx)
+    clock=clock+100
+    first.f(cx)
+    eq(view.phase,"working")
+    clock=clock+119900
+    timers[119900].f(cx)
+    eq(view.phase,"idle")
+    eq(view.rows[#view.rows-1].text,"still streaming")
+    event("close")
 end
 question()
 eq(startedWith,nil)
@@ -458,7 +517,11 @@ for _,err in ipairs({"login","handshake timeout","transport lost"}) do
         proc.opts.stdout(proc.ready,cx)
     else
         ready("pwd")
+        proc.opts.stdout("step 1",cx)
+        proc.opts.stdout("password=private-test",cx)
         proc.opts.exit({status=255},cx)
+        assert(client.out[2]:find("step 1",1,true) and not client.out[2]:find("private-test",1,true))
+        assert(view.rows[#view.rows-1].output:find("step 1",1,true))
     end
     eq(#proc.writes,err=="transport lost" and 1 or 0)
     eq(client.out[3],true);eq(view.auto,false)
@@ -661,6 +724,23 @@ do
     event("close")
 end
 
+-- Failed process creation must not consume a pinned snapshot or question.
+do
+    local starter=rpc.start
+    calls.ask.run(cx)
+    buffer={"frozen-A","dev %"}
+    event("attachment",nil,view.modeTicket,"screen")
+    rpc.start=function() error("spawn failed") end
+    event("ask","restore me")
+    eq(view.restoreDraft,"restore me")
+    eq(view.phase,"idle")
+    eq(view.attachment.kind,"screen")
+    buffer={"unseen-B","dev %"}
+    rpc.start=starter
+    event("ask","restore me")
+    assert(request.screen:find("frozen-A",1,true) and not request.screen:find("unseen-B",1,true))
+    events.done(cx);event("close");buffer=nil
+end
 -- Preview, remove, refresh and send use one snapshot per question. A stale
 -- reply must never disclose newly selected terminal content.
 do
@@ -682,7 +762,7 @@ do
     event("ask","omit")
     eq(request.screen,nil);eq(request.context.dir,nil)
     events.done(cx)
-    buffer={"latest","Authorization: hidden"}
+    buffer={"latest","Authorization: hidden","dev %"}
     event("attachment",nil,view.modeTicket,"screen")
     eq(view.attachment.text,"latest\n[已隐藏]")
     buffer={"not requested"}
@@ -700,19 +780,19 @@ do
     events.done(cx)
     event("close")
     cx.session.selection=nil
-    buffer={"before preview"}
+    buffer={"before preview","dev %"}
     calls.ask.run(cx)
     eq(view.attachment.kind,"live")
     event("attachment",nil,view.modeTicket,"preview")
     eq(view.attachment.text,"before preview")
-    buffer={"newer than preview","token=example"}
+    buffer={"newer than preview","token=example","dev %"}
     event("ask","latest")
     eq(request.screen,"newer than preview\n[已隐藏]");eq(request.screenSource,"screen")
     local rec = view.rows[#view.rows].receipt
     eq(rec.text,request.screen);eq(rec.hidden,1);eq(rec.count,2)
     eq(rec.dir,request.context.dir);eq(rec.target,view.target)
     events.done(cx)
-    buffer={"next output"}
+    buffer={"next output","dev %"}
     event("ask","follow up")
     eq(request.screen,"next output")
     events.done(cx)

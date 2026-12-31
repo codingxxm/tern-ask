@@ -1,0 +1,23 @@
+# A custom PS1 and multiline PS2 belong to the editor, not watched output.
+size 1320 730 1
+locale en
+ready
+run "export PS1='➜ '; clear; echo DEMO-PRINTED" done
+type "echo 'DEMO-UNSENT-FIRST"
+key Enter
+wait 300
+type "DEMO-UNSENT-SECOND"
+wait 300
+key Meta+Enter
+plugins expect "Local background"
+type "inspect draft protection"
+key Enter
+plugins expect "Only printed content received"
+type "/watch"
+key Enter
+plugins expect "Watching"
+type "/watch show"
+key Enter
+plugins expect "Showing 1 line."
+plugins expect "DEMO-PRINTED"
+shot continuation

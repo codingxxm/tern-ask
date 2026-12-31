@@ -316,8 +316,15 @@ function M.start(paneId, script, marker, handlers, cx)
     end
     watchdog = tern.timer(startupTimeoutMs, function(n)
         watchdog = nil
-        if not ended and not started and handlers then
-            fail("terminal_timeout", n)
+        if ended or started or not handlers then return end
+        -- A loader awaiting READY has not received the script. Detach it
+        -- now, so a late READY can never cause a delayed terminal write.
+        if plan.chunked and not chunksSent then return fail("terminal_timeout", n) end
+        -- A burst can scroll BEGIN out before the first poll. Never submit
+        -- twice, send Ctrl+C, or attach unrelated rows on mere suspicion.
+        inspect(n)
+        if not ended and not started and handlers and handlers.uncertain then
+            handlers.uncertain(t("terminal_uncertain"), n)
         end
     end)
     schedulePoll()

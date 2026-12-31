@@ -36,13 +36,14 @@ s.attachRev=2
 _,prompt=act("use")
 assert(not prompt and s.journalView.message)
 act("templates");act("choose",1)
-_,prompt=act("use")
+local _,prompt,metadata=act("use")
+assert(metadata.title==t("ui_plan_apollo") and metadata.version=="v1")
 assert(prompt:find("Apollo",1,true) and not prompt:find("fixture",1,true))
 assert(not db and not s.journalView)
 s.rows={
     {kind="user",text="FORBIDDEN",journalHost="FORBIDDEN"},
     {kind="tool",command="mysql secret",status="done",exit=0},
-    {kind="user",text="FORBIDDEN",journalHost="fixture"},
+    {kind="user",text="FORBIDDEN",journalHost="fixture", journalVisit=s.journalVisit},
     {kind="tool",command="tail -f /FORBIDDEN",status="done",exit=0},
     {kind="tool",command="tail -n 2 /FORBIDDEN",status="done",exit=0},
     {kind="tool",command="curl -H FORBIDDEN",status="error",exit=1},
@@ -75,4 +76,20 @@ assert(writes==3 and #db==0)
 act("templates");act("choose",2);act("edit")
 act("store",nil,s.journalView.query)
 assert(writes==4 and #db==1 and db[1].title==t("ui_plan_database"))
+-- No prompt has been sent since login changed. The old extraction must
+-- disappear, and clicking a stale extract button cannot reopen it.
+act("templates");assert(s.journalView.suggested)
+s.mode,s.target="ssh","app@fixture"
+act("derive")
+assert(not s.journalView.suggested and not s.journalView.editing and s.journalView.message)
+act("templates")
+assert(not s.journalView.suggested and s.journalView.message==t("ui_plan_no_visit"))
+local row={kind="user",text="Check current login"}
+table.insert(s.rows,row)
+journal.question(s,row,false,{})
+table.insert(s.rows,{kind="tool",command="pwd",status="done",exit=0})
+act("templates");act("derive")
+assert(#s.journalView.book.steps==2 and s.journalView.query:find(t("ui_plan_where"),1,true))
+s.target="other@fixture"
+act("templates");assert(not s.journalView.suggested)
 print("Local checklists, successful intent extraction, redaction, target binding, version and deletion passed")

@@ -21,6 +21,54 @@ function M.largeText(s)
     return lines>=8
 end
 
+-- The screen includes the shell editor. Keep its text out of passive
+-- snapshots, but leave explicit user selections untouched. Work on a copy:
+-- the controller still needs the actual prompt to reject foreground writes.
+function M.outputRows(lines, atPrompt, busy, running, sampling)
+    local n = #lines
+    while n>0 and not lines[n]:find("%S") do n=n-1 end
+    if n==0 then return lines end
+    local function clean(i)
+        return M.trim((lines[i]:gsub("\27%[[%d;]*m", "")))
+    end
+    local function input(row)
+        return row:match("^[^$#%%>]*[$#%%]%s+%S") or row:match("^.-❯%s+%S")
+            or row:match("^➜%s") or row:match("^›%s")
+    end
+    local function continuation(row)
+        return row:match("^[%a_%-]*>%s") or row:match("^[%a_%-]*>$")
+    end
+    local line=clean(n)
+    local idle=atPrompt and not busy and (not running or running=="")
+    local first=n
+    if continuation(line) then
+        while first>1 and continuation(clean(first)) do first=first-1 end
+    elseif idle and not input(line) and not line:match("[$#%%]$") and not line:match("❯$") then
+        -- Multi-line paste may have unlabeled rows after the first.
+        for i=n-1,1,-1 do
+            local row=clean(i)
+            if input(row) then first=i; break end
+            if continuation(row) then first=i end
+            if row:match("[$#%%]$") or row:match("❯$") then break end
+        end
+    end
+    if not idle then
+        -- The outer process is busy on SSH. Do not drop the final log
+        -- row unless the editor has an explicit remote prompt.
+        local row=clean(first)
+        if not row:match("^%[?[%w_.%-]+@[%w_.%-]+") or not input(row) then return lines end
+    end
+    -- An idle local shell always owns the last row, even with a custom
+    -- prompt or a draft ending in a prompt character. The empty-screen
+    -- preview may show just the shell sigil, never the rest of this row.
+    if not sampling and n==1 and idle and not input(line) and line:match("[$#%%]$") then
+        return {line:sub(-1)}
+    end
+    local kept = {}
+    for i=1,first-1 do kept[i]=lines[i] end
+    return kept
+end
+
 local function sensitive(s)
     -- Exclude only known diagnostic phrases. Other tokens on the same
     -- line, including credentials next to a status, must still be masked.

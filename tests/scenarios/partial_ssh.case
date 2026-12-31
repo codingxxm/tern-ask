@@ -1,0 +1,16 @@
+size 1340 740 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+type "simulate disconnect"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Received partial redacted output"
+plugins expect "Verify the outcome"
+plugins expect "step-one"
+shot disconnected

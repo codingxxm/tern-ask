@@ -1,0 +1,20 @@
+size 1380 760 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "run"
+key Enter
+plugins expect "Edit command"
+click "[data-id='dock.composer.tools.edit_script']"
+plugins expect "Review changes"
+type "Z"
+key Shift+Enter
+type ": password=unshared"
+key Enter
+plugins expect "Share filtered edit"
+click "[data-id='dock.composer.share_edit']"
+plugins expect "Share this preview once"
+shot preview
+key Control+Enter
+plugins expect "Verified filtered edit"

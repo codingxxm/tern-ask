@@ -1,0 +1,41 @@
+# Preview redacted evidence and provider usage. Only the selected visit is
+# attached to the next user turn in an isolated, tool-free model session.
+size 1360 810 1
+locale en
+ready
+run "echo ERROR RAW-PRIVATE" done
+key Meta+Enter
+plugins expect "Local background"
+type "review health"
+key Enter
+plugins expect "Ruled out DNS"
+type "/summarize"
+key Enter
+plugins expect "321 tokens"
+plugins expect "Next step compare workloads"
+plugins expect "Check original receipt"
+shot usage
+key Escape
+plugins expect "Local background"
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+type "remote-only"
+key Enter
+plugins expect "Answer 1 in ssh"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Usage & handoff"
+click "[data-id='dock.composer.chats.history_summary']"
+plugins expect "Login 2/2"
+plugins expect "The provider did not report a token count"
+click "[data-id='dock.history.handoff.prev']"
+plugins expect "Login 1/2"
+plugins expect "Ruled out DNS"
+shot selected
+click "[data-id='dock.history.handoff.digest_1']"
+plugins expect "History branch"
+plugins expect "Terminal sharing off"
+type "verify handoff"
+key Enter
+plugins expect "Only one reviewed handoff was included"
+shot new-chat

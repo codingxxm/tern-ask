@@ -1,6 +1,7 @@
 -- No model, shell or terminal input implementation exists in this test.
 dofile("tests/catalog.lua")
 package.loaded["./watchgroups"] = dofile("watchgroups.luau")
+package.loaded["./watchwindows"] = dofile("watchwindows.luau")
 package.loaded["./watchrules"] = dofile("watchrules.luau")
 local t, remote = package.loaded["./i18n"], dofile("remote.luau")
 package.loaded["./target"]=dofile("target.luau")
@@ -125,7 +126,7 @@ s.token,s.chat,s.mode="fixture",6,"local"
 function cx:notify(note)
     posted[#posted+1]=note
     assert(note.id=="ask-watch-fixture" and note.pane==7 and note.title=="Ask")
-    assert(note.body==t("ui_watch_notification"))
+    assert(note.body==t("ui_watch_notification") or note.body==t("ui_watch_insufficient"))
     return true
 end
 function cx:remove_notification(id) cleared[#cleared+1]=id end
@@ -364,3 +365,229 @@ clock=clock+60000
 assert(M.view(s).text==frozen)
 action("clear")
 print("Rolling two-minute comparison, omissions, silence and frozen report passed")
+
+-- A normal question must reach the model, preserving any active rule.
+action("alert error")
+local existing=s.monitor.rule
+for _,q in ipairs({"请告诉我这段日志是什么意思","请告诉我为什么出现了异常","告诉我上次报错",
+    "如果出现错误就告诉我是什么意思？","why did this error alert me", "请提醒我刚才的异常是什么"}) do
+    assert(not M.handle(s,cx,q,refresh),q)
+    assert(s.monitor.rule==existing and not M.view(s).proposal)
+end
+action("clear")
+assert(M.handle(s,cx,"如果出现异常就告诉我",refresh) and M.view(s).proposal=="error")
+action("clear")
+
+-- The body remains filtered at the exact byte limit. Its severity can still
+-- trigger a single local alert and count without authorizing a disclosure.
+for _,bytes in ipairs({499,500,501,1000}) do
+    saved={"INFO normal"}
+    visible=saved
+    sent=nil
+    action("alert auto error")
+    local body='{"level":"ERROR","message":"数据库超时'
+    body=body..string.rep("x",bytes-#body-2)..'"}'
+    assert(#body==bytes)
+    append(body)
+    assert(M.view(s).matched and M.view(s).errors==1)
+    if bytes>500 then
+        assert(not sent and M.view(s).hit=="ERROR "..t("hidden"))
+        assert(not s.monitor.ring[2]:find("数据库",1,true))
+    else assert(sent and sent.screen==body) end
+    action("clear")
+end
+saved={"INFO normal"}
+visible=saved
+action("alert error")
+append("-----BEGIN PRIVATE KEY-----")
+append('{"level":"ERROR","message":"'..string.rep("s",800)..'"}')
+append("-----END PRIVATE KEY-----")
+assert(M.view(s).armed and M.view(s).errors==0)
+action("clear")
+
+saved={"INFO normal"}
+visible=saved
+action("alert ready")
+for _,row in ipairs({'{"message":"service ready","ready":false}',
+    '{"ready" : 0, "message":"server ready"}', '{"probe":{"ready":"false"},"message":"service ready"}',
+    '{"ready":true,"node":{"ready":false},"message":"service ready"}',
+    '2026-12-30T10:00:00.100Z {"level":"INFO","message":"service ready", "ready":false}'}) do
+    append(row)
+    assert(M.view(s).armed,row)
+end
+local posts=#posted
+append('{"ready":true,"level":"INFO"}')
+append('{"ready":true,"message":"server ready"}')
+assert(M.view(s).matched and #posted==posts+1)
+action("clear")
+
+-- A gap only downgrades a rule whose authorization interval spans it.
+saved={"INFO seed"}
+visible=saved
+sent=nil
+action("alert auto error")
+saved={"INFO reset"}
+visible=saved
+tick()
+assert(M.view(s).gap and s.monitor.rule.incomplete)
+append("ERROR old gap")
+assert(M.view(s).matched and not sent)
+action("trend")
+assert(M.view(s).text:find("样本不足",1,true))
+for n=1,140 do append("INFO seq-"..n) end
+assert(not M.view(s).text:find("样本不足",1,true) and not M.view(s).gap)
+action("alert auto error")
+append("ERROR fresh")
+assert(sent and sent.screen=="ERROR fresh")
+action("clear")
+
+-- Timed policies use the existing confirmation boundary. Recovery needs
+-- evidence, and the automatic analysis of a recurrence includes new rows only.
+for question,value in pairs({
+    ["帮我盯着，5 分钟内出现 3 次数据库超时就通知我"]="window 5m 3 数据库超时",
+    ["两分钟还没启动成功就告诉我"]="timeout 2m",
+    ["2 分钟内还没看到 ready 就提醒"]="timeout 2m",
+    ["5 分钟内同类异常累计 3 次"]="window 5m 3 same",
+    ["Analyze errors and notify me"]="auto error",
+    ["Notify me after 3 matching errors in 5 minutes"]="window 5m 3 same",
+    ["Notify me if the service is not ready in 2 minutes"]="timeout 2m",
+    ["Watch for new errors for 10 minutes"]="new 10m",
+    ["接下来 10 分钟看看有没有新的异常类型"]="new 10m",
+    ["服务恢复以后通知我"]="recovery",
+    ["这个错误再出现时，把前后日志一起分析下"]="auto repeat",
+}) do
+    assert(M.handle(s,cx,question,refresh),question)
+    assert(M.view(s).proposal==value and not M.active(s),question)
+    action("dismiss")
+end
+saved={"INFO start"}
+visible=saved
+action("alert window 5s 3 数据库超时")
+local original=s.monitor.rule
+for _,cmd in ipairs({"alert window 0s 2 abc","alert window 61m 2 same","alert window 5m 500 x",
+    "alert new 30","alert timeout -2s","alert repeat","alert window 2s 3 password=test"}) do
+    action(cmd)
+    assert(s.monitor.rule==original,cmd)
+end
+append("ERROR 数据库超时")
+append("INFO ok")
+append("ERROR 数据库超时")
+append("INFO ok")
+append("INFO ok")
+append("ERROR 数据库超时")
+assert(M.view(s).armed)
+append("ERROR 数据库超时")
+assert(M.view(s).matched and not M.view(s).auto)
+action("alert window 5m 2 same")
+append("10:00:00 ERROR DB traceId=A")
+append("10:00:01 ERROR DNS traceId=A")
+assert(M.view(s).armed)
+append("10:00:02 ERROR DB traceId=B")
+assert(M.view(s).matched)
+action("alert new 5s")
+append("10:00:03 ERROR DB traceId=C")
+assert(M.view(s).armed)
+append("10:00:04 ERROR HTTP traceId=C")
+assert(M.view(s).matched)
+action("alert new 2s")
+append("INFO idle")
+tick()
+assert(M.view(s).rule==t("ui_watch_no_new") and not M.view(s).armed)
+action("alert timeout 3s")
+append("INFO starting")
+append('{"level":"INFO","ready":false,"message":"service ready"}')
+assert(M.view(s).armed)
+tick()
+assert(M.view(s).matched)
+action("alert timeout 2s")
+append("INFO server ready")
+assert(not M.view(s).armed and not M.view(s).matched and M.view(s).rule==t("ui_watch_timeout_ok"))
+sent=nil
+action("alert auto timeout 2s")
+tick()
+tick()
+assert(M.view(s).rule==t("ui_watch_insufficient") and not sent)
+action("alert auto timeout 3s")
+append("INFO startup")
+clock=clock+7000
+tick()
+assert(M.view(s).rule==t("ui_watch_insufficient") and not sent)
+action("alert recovery")
+for _,line in ipairs({"INFO server started","INFO service ready","INFO waiting for health check passed",
+    "ERROR health check passed",'{"healthy":false,"message":"health check passed"}',
+    '{"healthy":true,"ready":false}'}) do
+    append(line)
+    assert(M.view(s).armed,line)
+end
+append('{"healthy":true,"level":"INFO"}')
+assert(M.view(s).matched)
+append("ERROR alert-sample traceId=old")
+action("alert auto repeat")
+append("INFO before")
+append("ERROR alert-sample traceId=new")
+assert(M.view(s).matched and not sent)
+append("INFO after")
+append("password=must-not-send")
+append("INFO last")
+assert(sent and sent.watchAlert and sent.screen:find("INFO before",1,true) and sent.screen:find("INFO after",1,true))
+assert(not sent.screen:find("traceId=old",1,true) and not sent.screen:find("must-not-send",1,true))
+sent=nil
+action("alert auto repeat")
+append("ERROR alert-sample traceId=again")
+M.private(s)
+append("INFO after")
+tick()
+tick()
+assert(not sent)
+action("alert auto repeat")
+append("ERROR alert-sample traceId=again")
+action("alert off")
+tick()
+tick()
+tick()
+assert(not sent and not M.view(s).armed)
+action("clear")
+print("Watch windows, timeouts, new errors, health checks and bounded follow-up samples passed")
+
+do
+    pane={kind="terminal",at_prompt=true,busy=false}
+    visible={"seen","repo % echo 'OMIT","quote> OMIT"}
+    saved=visible
+    local w={ring={},arrivals={},total=0,first=1,bytes=0}
+    assert(M.sample(w,cx,s.source))
+    assert(w.total==1 and w.ring[1]=="seen")
+end
+
+-- Reject a recurrence without a baseline atomically. Starting an unrelated
+-- watch would both drop the approved sample and change the execution mode.
+do
+    pane={kind="terminal",busy=true,running={line="tail -f service.log"}}
+    visible={"INFO retained"}
+    saved=visible
+    action("alert repeat")
+    assert(not s.monitor and warnings[#warnings]==t("ui_watch_no_baseline"))
+    action("start")
+    action("stop")
+    action("attach")
+    local old,pin,rev=s.monitor,s.attachment,s.attachRev
+    for _,cmd in ipairs({"alert repeat","alert auto repeat"}) do
+        action(cmd)
+        assert(s.monitor==old and not M.active(s) and s.attachment==pin and s.attachRev==rev)
+    end
+    visible={"ERROR first traceId=A"}
+    saved=visible
+    sent=nil
+    action("alert auto repeat")
+    assert(M.active(s) and M.autoPending(s) and not sent)
+    append("ERROR first traceId=B")
+    assert(s.monitor.post and M.autoPending(s) and not sent)
+    M.private(s)
+    tick();tick();tick()
+    assert(not M.autoPending(s) and not sent)
+    action("alert auto repeat")
+    append("ERROR first traceId=C")
+    tick();tick();tick()
+    assert(s.monitor.client and M.autoPending(s) and sent and not sent.screen:find("traceId=B",1,true))
+    action("clear")
+    assert(not M.autoPending(s))
+end

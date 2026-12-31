@@ -25,9 +25,10 @@ end
 
 function M.screen(source)
     if not source.lines then return nil end
+    local rows = remote.outputRows(source.lines, source.kind ~= "agent" and source.promptReady, source.busy, source.line)
     local first = source.first or 1
-    if first > #source.lines then return nil end
-    local text, clipped = remote.context(source.lines, source.line, math.min(60, #source.lines-first+1), 8000)
+    if first > #rows then return nil end
+    local text, clipped = remote.context(rows, source.line, math.min(60, #rows-first+1), 8000)
     return snapshot("screen", text, clipped or (source.more or 0) > 0)
 end
 
@@ -84,9 +85,14 @@ function M.read(cx, s, kind, detect)
     if kind ~= "screen" and (kind ~= "last" or not M.canReadLast(s)) then return nil end
     local data = cx.session:read(id, {scrollback = false, lines = 60, max_chars = 8000})
     if type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
-    if kind == "last" then return lastCommand(pane, data.lines) end
+    if kind == "last" then
+        local rows=remote.outputRows(data.lines,pane.at_prompt,pane.busy,remote.running(pane))
+        if rows~=data.lines then rows[#rows+1]="" end -- editor boundary
+        return lastCommand(pane, rows)
+    end
     local running = remote.running(pane)
     return M.screen({lines = data.lines, line = running, more = data.more,
+        promptReady = pane.kind == "terminal" and pane.at_prompt, busy = pane.busy,
         first = detect and detect.scope(data.lines,running)})
 end
 

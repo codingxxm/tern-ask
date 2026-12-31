@@ -1,0 +1,26 @@
+# Search command output and branch at the tool, before the following answer.
+size 1300 770 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "cache-fault-37"
+key Enter
+plugins expect "Answer 1 in local"
+type "execute"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Result 2 ok"
+type "/find test-ok"
+key Enter
+plugins expect "Branch through here"
+click "[data-id='dock.history.current.prev']"
+plugins expect "Command and output"
+click "[data-id='dock.history.current.fork_4']"
+plugins expect "History branch"
+plugins expect "Terminal sharing off"
+type "verify turn branch"
+key Enter
+plugins expect "Only through the selected check"
+shot tool-branch

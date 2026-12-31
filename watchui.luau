@@ -129,6 +129,22 @@ function M.panel(s)
             watchButton(s,"cancel","ui_attach_cancel"),
             watchButton(s,"clear","ui_watch_clear",{variant="danger"}),
         }))
+    elseif not folded and w.config=="more" then
+        table.insert(children,watchRow("advanced",{
+            watchButton(s,"more","ui_watch_back"),
+            watchButton(s,"window","ui_watch_window"),
+            watchButton(s,"timeout","ui_watch_timeout"),
+            watchButton(s,"new","ui_watch_new"),
+            watchButton(s,"recovery","ui_watch_recovery"),
+            watchButton(s,"repeat","ui_watch_repeat"),
+        }))
+    elseif not folded and w.config then
+        table.insert(children,watchRow("ruleActions",{
+            watchButton(s,"rules","ui_watch_back",{title=t("ui_watch_hide_rules")}),
+            watchButton(s,"error","ui_watch_error"),watchButton(s,"ready","ui_watch_ready"),
+            watchButton(s,"done","ui_watch_done"),watchButton(s,"text","ui_watch_text"),
+            watchButton(s,"streak","ui_watch_streak"),watchButton(s,"more","ui_watch_advanced"),
+        }))
     elseif not folded then
         local samples = w.expanded and not w.summary and not s.previewing
         local buttons = {
@@ -140,7 +156,7 @@ function M.panel(s)
         end
         if not w.stopped then
             table.insert(buttons,watchButton(s,"rules","ui_watch_rules",
-                {icon="bell",on=w.config,title=w.config and t("ui_watch_hide_rules")}))
+                {icon="bell",title=t("ui_watch_rules")}))
         end
         if w.rows > 0 and not s.draft:find("^%s*!") then
             table.insert(buttons,ui.node("col",{grow=1}))
@@ -154,13 +170,6 @@ function M.panel(s)
             end
         end
         table.insert(children,watchRow("observe",buttons))
-        if w.config then
-            table.insert(children,watchRow("ruleActions",{
-                watchButton(s,"error","ui_watch_error"),watchButton(s,"ready","ui_watch_ready"),
-                watchButton(s,"done","ui_watch_done"),watchButton(s,"text","ui_watch_text"),
-                watchButton(s,"streak","ui_watch_streak"),
-            }))
-        end
     end
     if w.rule and not s.confirmWatch then
         local info={ui.node("text",{key="tag",wrap="char",spans={ui.span(w.rule,w.matched and "strong warning" or "muted")}})}

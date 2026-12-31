@@ -67,9 +67,11 @@ function rpc.start(callbacks, model, mode, initialReadOnly)
             return true
         end
         serial = serial + 1
-        active = "q" .. serial
+        active, self.lastTokens = "q" .. serial, nil
         streamed = {}
-        return send({type = "prompt", id = active, message = text})
+        local ok = send({type = "prompt", id = active, message = text})
+        if ok and callbacks.submitted then callbacks.submitted() end
+        return ok
     end
 
     local function reply(id, text, isError)
@@ -123,6 +125,11 @@ function rpc.start(callbacks, model, mode, initialReadOnly)
         elseif kind == "message_end" then
             -- Providers without deltas may supply only the complete message.
             local m = f.message
+            if type(m)=="table" and m.role=="assistant" then
+                local usage=m.usage
+                local total=type(usage)=="table" and (usage.totalTokens or usage.total_tokens)
+                client.lastTokens=type(total)=="number" and total>0 and total<1e12 and total%1==0 and total or nil
+            end
             local key = f.messageId or 1
             if type(m) == "table" and m.role == "assistant" and not streamed[key] and type(m.content) == "table" then
                 for _, block in ipairs(m.content) do

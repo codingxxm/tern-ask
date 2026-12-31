@@ -1,0 +1,24 @@
+size 1410 790 1
+locale en
+ready
+run @stream-directory@ done
+run "touch stream.log.offline; clear; echo frozen-A" done
+key Meta+Enter
+plugins expect "Local background"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Screen snapshot"
+click "[data-id='dock.composer.attachments.screen']"
+plugins expect "Preview"
+type "recover my question"
+key Enter
+plugins expect "could not register"
+plugins expect "recover my question"
+plugins expect "Preview"
+shot restored
+focus left
+run "clear; echo unseen-B" done
+focus right
+plugins expect "Preview"
+key Enter
+plugins expect "Retry kept original snapshot"
+shot retried

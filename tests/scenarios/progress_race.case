@@ -1,0 +1,19 @@
+size 1420 830 1
+locale en
+ready
+run @stream-directory@ done
+key Meta+Enter
+plugins expect "Local background"
+type "progress race"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Ask progress now"
+type "please estimate"
+click "[data-id='dock.composer.follow.progress']"
+plugins expect "Result 1 ok"
+plugins expect "Partial estimate"
+shot reply
+plugins expect "Progress reply stopped"
+plugins expect "Edit progress question"
+shot preserved

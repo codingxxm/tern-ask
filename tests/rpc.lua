@@ -76,7 +76,8 @@ end
 delta("thinking_delta", "private")
 delta("text_delta", "hel")
 delta("text_delta", "lo")
-receive({type = "message_end", messageId = "a", message = {role = "assistant", content = {{type = "text", text = "hello"}}}})
+receive({type = "message_end", messageId = "a", message = {role = "assistant", usage={totalTokens=321}, content = {{type = "text", text = "hello"}}}})
+assert(c.lastTokens==321)
 assert(#events == 2 and events[1] == "text:hel" and events[2] == "text:lo")
 local function tool(id, name)
     receive({type = "host_tool_call", id = id, toolName = name, arguments = {command = "uname"}})
@@ -98,6 +99,7 @@ receive({type = "message_end", messageId = "b", message = {role = "assistant", c
     {type = "thinking", text = "private"}, {type = "text", text = "FixtureOS"},
 }}})
 assert(events[6] == "text:FixtureOS")
+assert(c.lastTokens==nil)
 receive({type = "prompt_result", id = "q1", status = "completed"})
 assert(events[7] == "done:" and not killed)
 assert(c:prompt("user: follow-up") and last().id == "q2")

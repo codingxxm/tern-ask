@@ -1,0 +1,15 @@
+size 1110 640 1
+locale zh-CN
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+type "slow answer"
+key Enter
+plugins expect "Thinking aloud"
+shot streaming
+type "after task"
+shot typed
+key Enter
+shot queued
+plugins expect "Follow-up arrived after completion"
+shot after-answer

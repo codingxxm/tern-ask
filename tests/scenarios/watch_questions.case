@@ -1,0 +1,17 @@
+# Tell-me questions are sent to the model, even while a real watch is active.
+size 1340 700 1
+locale zh-CN
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+type "请告诉我这段日志是什么意思"
+key Enter
+plugins expect "Answer 1 in local"
+type "/watch alert error"
+key Enter
+plugins expect "等待匹配"
+type "请告诉我为什么出现了异常"
+key Enter
+plugins expect "Answer 2 in chat"
+plugins expect "等待匹配"
+shot questions

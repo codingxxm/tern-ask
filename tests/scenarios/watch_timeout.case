@@ -1,0 +1,27 @@
+size 1210 750 1
+locale en
+ready
+run @stream-directory@ done
+run "echo INFO-started > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "Read-only"
+type "/watch alert timeout 30s"
+key Enter
+plugins expect "Waiting"
+type "emit window waiting"
+key Enter
+plugins expect "Appended waiting"
+wait 31500
+plugins expect "Matched"
+plugins expect "INFO startup pending"
+shot timeout
+type "/watch alert timeout 10s"
+key Enter
+plugins expect "Waiting"
+wait 11500
+plugins expect "Watch ended without enough samples"
+shot inconclusive
+click 120 420
+key Control+c
+finished

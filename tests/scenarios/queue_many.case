@@ -1,0 +1,35 @@
+size 1380 760 1
+locale en
+ready
+run "clear; echo queue-A" done
+key Meta+Enter
+plugins expect "Local background"
+type "queued job"
+key Enter
+plugins expect "Allow once"
+key Control+Enter
+plugins expect "Ask progress now"
+type "last next"
+key Enter
+plugins expect "Withdraw & edit"
+click "[data-id='dock.composer.follow.fq_pin']"
+plugins expect "Pin now"
+type "frozen next"
+key Enter
+plugins expect "Queued 2"
+type "remove me"
+key Enter
+plugins expect "Queued 3"
+click "[data-id='dock.composer.follow.fq_toggle']"
+plugins expect "Pause queue"
+click "[data-id='main.manage.fq_pause']"
+plugins expect "Resume queue"
+click "[data-id='main.pending.pending3.fq_remove3']"
+plugins expect "Paused 2"
+click "[data-id='main.pending.pending2.fq_up2']"
+shot reordered
+plugins expect "Result 1 ok"
+click "[data-id='main.manage.fq_pause']"
+plugins expect "Frozen question second"
+plugins expect "Live question third"
+shot completed

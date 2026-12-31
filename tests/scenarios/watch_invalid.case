@@ -18,6 +18,10 @@ type "/watch alert streak 1 503"
 key Enter
 plugins expect "Stopped"
 plugins expect "Watch sample"
+type "/watch alert repeat"
+key Enter
+plugins expect "Stopped"
+plugins expect "Watch sample"
 type "inspect"
 key Enter
 plugins expect "Attached watch sample=True dir=False"

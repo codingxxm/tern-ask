@@ -50,7 +50,7 @@ assert(not read("last"))
 s.manualDest=nil
 s.detected.background.kind="ssh"
 assert(not read("last"))
-lines={"visible"}
+lines={"visible","dev %"}
 assert(read("screen").text == "visible")
 local function snippet(...)
     return attachments.screen({line="ssh demo", lines={...}}).text
@@ -69,3 +69,23 @@ local current=attachments.forTurn({attachment={kind="live",text="stale"}},{lines
 assert(current.text:sub(-6)=="latest" and not current.text:find("stale"))
 assert(not attachments.forTurn({screenOff=true},src))
 print("Selection scoping, preview redaction, clipping and local command boundaries passed")
+
+local function passive(...)
+    return attachments.forTurn({}, {lines={...}, promptReady=true, busy=false, line=""})
+end
+assert(passive("seen","project % echo OMIT").text=="seen")
+assert(passive("seen","$ echo A","quote> B", "quote> C","").text=="seen")
+assert(passive("seen","$ echo A","B","C").text=="seen")
+assert(passive("seen","$ echo OMIT $").text=="seen")
+assert(not passive("$ echo OMIT"))
+assert(snippet("seen","[ops@node logs]$ echo OMIT")=="seen")
+assert(snippet("seen","ERROR 502")=="seen\nERROR 502")
+lines={"seen","dir % echo OMIT"}
+assert(read("screen").text=="seen")
+selected={pane=11,kind="terminal",text="echo manually-selected"}
+assert(read("selection").text=="echo manually-selected")
+assert(passive("seen","➜ echo OMIT").text=="seen")
+assert(passive("seen","› echo OMIT $").text=="seen")
+assert(passive("seen","❯ echo OMIT ❯").text=="seen")
+assert(passive("seen","🐚 echo OMIT").text=="seen")
+assert(passive("seen","🐚 echo 'OMIT","quote> OMIT").text=="seen")

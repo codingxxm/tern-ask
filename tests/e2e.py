@@ -92,6 +92,14 @@ end
     for case in cases:
         dest=work/(case.stem+".txt")
         script = case.read_text().replace("@stream-directory@", json.dumps("cd " + shlex.quote(str(work)) + " && clear"))
+        if "@fill-history@" in script:
+            # Exceed the 48-row window with distinct local notices. Do not
+            # launch processes, touch those paths or send anything to the model.
+            lines = []
+            for i in range(49):
+                path = "/sample/history/" + str(i)
+                lines.extend(['type "/cwd ' + path + '"', 'key Enter', 'plugins expect "Directory ' + path + '"'])
+            script=script.replace("@fill-history@", "\n".join(lines))
         for which in ("one","two"):
             script=script.replace("@local-"+which+"@",json.dumps("/file "+str(work/(which+".yml"))))
         dest.write_text(script.replace("ready\n", 'ready\nrun "sleep 0.65; clear" done\n',1))

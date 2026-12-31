@@ -34,7 +34,10 @@ local tern = {
 }
 local env = setmetatable({}, {__index = _G})
 function env.require(name)
+    if name == "./panes" or name == "./target" then return assert(loadfile(name..".luau", "t", env))() end
+    if name == "./followqueue" then return dofile("followqueue.luau") end
     if name == "./watchui" then return assert(loadfile("watchui.luau", "t", env))() end
+    if name == "./completion" then return assert(loadfile("completion.luau", "t", env))() end
     if name == "./sourceui" then return assert(loadfile("sourceui.luau", "t", env))() end
     if name == "./journalui" then return assert(loadfile("journalui.luau", "t", env))() end
     if name == "./remote" then return assert(loadfile("remote.luau", "t", env))() end
@@ -610,7 +613,7 @@ do
     local text=string.rep("ERROR password=fixture\n",10)
     chat.key(state,{name="paste",text=text})
     chat.event(state,{id="dock.composer.draft",ev="send",text=text},c)
-    assert(state.draft=="" and not state.nextTurn and #state.queue==0 and warnings==2)
+    assert(state.draft=="" and not (state.followups and #state.followups>0) and #state.queue==0 and warnings==2)
     state.phase,state.modeTicket="idle","test"
     chat.key(state,{name="paste",text="/file /logs/a.yml"})
     assert(#state.queue==0 and state.draft=="/file /logs/a.yml")
@@ -620,4 +623,29 @@ do
     state.switching=false
     chat.key(state,{name="paste",text="file:///logs/file%00a.log"})
     assert(#state.queue==1 and warnings==3)
+end
+
+-- A failed registration must never bind an older snapshot to the text
+-- just typed while waiting, or discard the parent queue on a branch.
+do
+    local c={render=function()end,frame=function()end,toast=function()end}
+    local st=chat.init(c,{"retry-collision"})
+    local function frame(d)
+        d.op,d.token,d.rows,d.mode,d.target,d.attachRev="view","retry-collision",{},"local","macOS",1
+        assert(message({data=d}).ok)
+    end
+    frame({phase="working",followToken="active"})
+    chat.key(st,{name="q",text="new draft"})
+    st.pinNext=true
+    frame({phase="idle",restoreDraft="original",attachment={kind="screen",text="sample A",count=1}})
+    assert(st.draft=="original" and st.attachment.text=="sample A" and not st.pinNext)
+    assert(st.paused and #st.followups==1 and st.followups[1].text=="new draft")
+    frame({phase="idle",reset="fork",journalDepth=1})
+    assert(st.draft=="" and #st.followups==0)
+    frame({phase="idle",reset="parent",journalDepth=0})
+    assert(st.draft=="original" and st.followups[1].text=="new draft" and st.paused)
+    assert(st.followups[1].stale and not st.followups[1].token and not st.followups[1].pin)
+    frame({phase="idle",reset="fork2",journalDepth=1})
+    frame({phase="idle",reset="new"})
+    assert(st.draft=="" and #st.followups==0 and next(st.parentDrafts)==nil)
 end

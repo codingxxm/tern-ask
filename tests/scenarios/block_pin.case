@@ -1,0 +1,34 @@
+size 1410 860 1
+locale en
+ready
+run "echo HTTP/1.1 502; echo ERROR stale-state; false" done
+key Meta+Enter
+plugins expect "Local background"
+type "/blocks"
+key Enter
+plugins expect "Choose one command"
+click "[data-id='dock.composer.attachments.srcblock1']"
+plugins expect "Pin baseline"
+click "[data-id='dock.composer.attachments.srcpin']"
+plugins expect "Clear baseline"
+key Escape
+plugins expect "Recent screen"
+focus left
+run "clear" done
+run "echo HTTP/1.1 200; echo new-state" done
+focus right
+plugins expect "Local background"
+type "/blocks"
+key Enter
+plugins expect "Clear baseline"
+click "[data-id='dock.composer.attachments.srcblock1']"
+plugins expect "Exit 1 → 0"
+plugins expect "HTTP 502 → 200"
+shot pinned
+click "[data-id='dock.composer.attachments.srcunpin']"
+plugins expect "Pin baseline"
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "Preview"
+type "verify unpinned block"
+key Enter
+plugins expect "Only current block received"

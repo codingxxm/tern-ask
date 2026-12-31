@@ -1,0 +1,22 @@
+# A timestamp before JSON must not make the alert disagree with the counter.
+size 1340 760 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-started > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch alert error"
+key Enter
+plugins expect "等待匹配"
+type "emit time prefix"
+key Enter
+plugins expect "Timestamped log appended"
+plugins expect "已触发"
+plugins expect "ERROR 1"
+plugins expect "Database timeout"
+shot timestamped
+click 120 420
+key Control+c
+finished

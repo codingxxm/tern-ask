@@ -1,0 +1,22 @@
+size 1340 760 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "echo INFO-started > stream.log && clear" done
+run "tail -f stream.log"
+key Meta+Enter
+plugins expect "只读分析"
+type "/watch alert auto error"
+key Enter
+plugins expect "等待匹配"
+type "emit long error"
+key Enter
+plugins expect "Long JSON appended"
+plugins expect "已触发"
+plugins expect "ERROR 1"
+plugins expect "仅在本机提醒"
+plugins expect "ERROR [已隐藏]"
+shot hidden
+click 120 420
+key Control+c
+finished

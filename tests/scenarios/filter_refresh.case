@@ -1,0 +1,20 @@
+size 1320 680 1
+locale zh-CN
+ready
+run "clear; echo TIMEOUT-test; seq 1 100; echo UNRELATED-FINAL-LINE" done
+key Meta+Enter
+plugins expect "本地后台执行"
+type "/scroll find TIMEOUT"
+key Enter
+plugins expect "仅本轮附加"
+plugins expect "TIMEOUT-test"
+shot before
+click "[data-id='dock.composer.attachments.srcscroll']"
+plugins expect "快照 #2"
+plugins expect "TIMEOUT-test"
+shot refreshed
+click "[data-id='dock.composer.attachments.srcconfirm']"
+plugins expect "预览"
+type "verify refreshed filter"
+key Enter
+plugins expect "Approved matches only"

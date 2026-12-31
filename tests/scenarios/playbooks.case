@@ -47,3 +47,27 @@ click "[data-id='dock.history.confirm.confirm']"
 plugins expect "Template deleted"
 key Escape
 plugins expect "draft-kept"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+plugins expect "Apollo startup failure"
+type "Apollo"
+key Enter
+plugins expect "Apollo startup failure"
+click "[data-id='main.record1.show_1']"
+plugins expect "macOS · Apollo startup failure"
+shot template-title
+click "[data-id='dock.history.detail.back']"
+plugins expect "draft-kept"
+key Control+u
+type "/ssh fixture"
+key Enter
+plugins expect "commands on fixture"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Troubleshooting templates"
+click "[data-id='dock.composer.chats.history_templates']"
+plugins expect "No successful checks to extract for the current login"
+shot isolated

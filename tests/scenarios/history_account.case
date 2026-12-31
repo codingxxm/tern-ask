@@ -1,0 +1,31 @@
+# Same hostname, separate logins. Never label their combined diagnosis as one visit.
+size 1340 780 1
+locale en
+ready
+key Meta+Enter
+plugins expect "Local background"
+type "/ssh admin@fixture"
+key Enter
+plugins expect "commands on admin@fixture"
+type "First account"
+key Enter
+plugins expect "Answer 1 in ssh"
+type "/ssh app@fixture"
+key Enter
+plugins expect "commands on app@fixture"
+type "inspect"
+key Enter
+plugins expect "Attached none"
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Local history"
+click "[data-id='dock.composer.chats.history_open']"
+plugins expect "No saved chats"
+click "[data-id='dock.history.actions.save']"
+plugins expect "Summary saved locally"
+plugins expect "Multiple targets"
+click "[data-id='main.record1.show_1']"
+plugins expect "fixture · First account"
+plugins expect "fixture · inspect"
+click "[data-id='dock.history.detail.export']"
+plugins expect "Markdown saved locally"
+shot visits

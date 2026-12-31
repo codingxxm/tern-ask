@@ -1,0 +1,53 @@
+# Search the in-memory conversation. Keep original draft across frozen re-ask.
+size 1420 800 1
+locale en
+ready
+run "echo sample-output" done
+key Meta+Enter
+plugins expect "Local background"
+type "inspect"
+key Enter
+plugins expect "Attached screen sample=True dir=True"
+focus left
+run "clear; echo replacement" done
+wait 600
+focus right
+type "parent draft"
+key Meta+f
+plugins expect "Find in chat"
+type "sample=True"
+plugins expect "Edit in a branch"
+shot search
+click "[data-id='dock.history.current.retry']"
+plugins expect "Original snapshot"
+plugins expect "sample-output"
+click "[data-id='dock.history.current.original_2']"
+plugins expect "Chat-only branch"
+plugins expect "Prior attachment"
+plugins expect "inspect"
+key Enter
+plugins expect "Attached replay sample=True dir=False"
+shot frozen
+click "[data-id='dock.composer.bar.conversations']"
+plugins expect "Return to parent"
+click "[data-id='dock.composer.chats.history_return']"
+plugins expect "Discard this branch"
+click "[data-id='dock.history.returning.restore']"
+plugins expect "Parent restored"
+plugins expect "parent draft"
+plugins expect "Attached screen sample=True dir=True"
+plugins expect "Chat only"
+plugins expect "Terminal sharing off"
+shot parent
+key Control+u
+type "/find inspect"
+key Enter
+plugins expect "Edit in a branch"
+click "[data-id='dock.history.current.retry']"
+plugins expect "Original snapshot"
+click "[data-id='dock.history.current.fresh_1']"
+plugins expect "Chat-only branch"
+plugins expect "inspect"
+key Enter
+plugins expect "Attached screen sample=False dir=False"
+shot fresh

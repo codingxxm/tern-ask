@@ -53,6 +53,17 @@ local function boundary(old, new, delta)
     end
 end
 
+-- Retain historical omissions for the full sample. Limit the effect on
+-- trends and alert permissions to their own observation periods.
+local function recordGap(w,now)
+    w.gap,w.gapAt=true,now
+    if w.rule then
+        w.rule.hits,w.rule.incomplete=0,true
+        if w.rule.smart then w.rule.events={} end
+    end
+    if w.post then w.post.incomplete=true end
+end
+
 -- Start at the visible grid. The larger local sample exists only to bridge
 -- successive reads; never import older scrollback on startup or after a gap.
 function M.sample(w, cx, source, finished)
@@ -60,14 +71,27 @@ function M.sample(w, cx, source, finished)
     if not remote.terminal(pane) or pane.kind ~= source.kind then return false end
     local data = cx.session:read(source.pane, {scrollback = true, lines = 192, max_chars = 24000})
     if type(data) ~= "table" or data.surface or type(data.lines) ~= "table" then return false end
+    local function retained(rows)
+        local kept=remote.outputRows(rows,pane.at_prompt,pane.busy,remote.running(pane),true)
+        local last=#kept
+        while last>0 and not kept[last]:find("%S") do last=last-1 end
+        return last
+    end
     local lines, keys = data.lines, {}
     local now=tern.now()
-    if w.lastSample and now-w.lastSample>5000 then w.delayedAt=now end
+    if w.lastSample and now-w.lastSample>5000 then
+        w.delayedAt=now
+        if w.post or (w.rule and w.rule.smart) then recordGap(w,now) end
+    end
     w.lastSample=now
-    local last = #lines
-    while last > 0 and not lines[last]:find("%S") do last = last - 1 end
-    -- The local shell can have a half-typed prompt; never collect it.
-    if pane.at_prompt and not pane.busy and last > 0 then last = last - 1 end
+    local last=retained(lines)
+    if last<#lines and remote.running(pane)~="" then
+        local id=detect.promptIdentity(lines[last+1])
+        if id and w.host and (w.host~=id.host or w.user~=id.user) then
+            w.changed=true
+            return false
+        end
+    end
     local endAt = last + (data.more or 0)
     local fingerprint = tern.sha256(table.concat(lines, "\n", 1, last))
     if w.fingerprint == fingerprint and w.endAt == endAt then return true end
@@ -78,8 +102,7 @@ function M.sample(w, cx, source, finished)
     w.keys, w.endAt = keys, endAt
     if from == last then return true end
     if not from then
-        if w.rule then w.rule.hits=0 end
-        if not seed and w.total > 0 then w.gap = true end
+        if not seed and w.total > 0 then recordGap(w,now) end
         local visible = cx.session:read(source.pane, {scrollback = false, lines = 60, max_chars = 8000})
         if type(visible) ~= "table" or visible.surface or type(visible.lines) ~= "table" then return false end
         lines, from, last = visible.lines, 0, #visible.lines
@@ -94,8 +117,7 @@ function M.sample(w, cx, source, finished)
             if initial then w.host,w.user=initial.host,initial.user end
             from = first - 1
         end
-        while last > 0 and not lines[last]:find("%S") do last = last - 1 end
-        if pane.at_prompt and not pane.busy and last > 0 then last = last - 1 end
+        last=retained(lines)
     end
     local batch = {}
     for i = from + 1, last do
@@ -120,7 +142,8 @@ function M.sample(w, cx, source, finished)
         local safe = w.keyMaterial and t("hidden") or line
         -- Keep only the severity of a filtered error. Never store the source,
         -- classify private-key material, or bypass a command boundary.
-        if #safe<=500 and not remote.boundary(safe,finished or remote.running(pane))
+        if not w.keyMaterial and utf8.len(safe)
+            and not remote.boundary(safe,finished or remote.running(pane))
             and groups.level(safe,w.decode)==1 and remote.context({safe},"")==t("hidden") then
             safe="ERROR "..t("hidden")
         end
@@ -128,7 +151,7 @@ function M.sample(w, cx, source, finished)
         if line:find("END .-PRIVATE KEY") then w.keyMaterial = false end
     end
     local text, clipped = remote.context(batch, finished or remote.running(pane), 192, 24000)
-    if clipped then w.gap = true end
+    if clipped then recordGap(w,now) end
     for row in text:gmatch("[^\n]+") do
         if row:find("%S") then append(w, row) end
     end
@@ -155,7 +178,8 @@ function M.view(s)
     local count = w.total - w.first + 1
     local note = ""
     if w.changed then note = note .. t("ui_watch_changed") end
-    if w.gap then note = note .. t("ui_watch_gap") end
+    local gap=w.gap and (not w.gapAt or (w.stopped or tern.now())-w.gapAt<120000)
+    if gap then note = note .. t("ui_watch_gap") end
     if w.first > 1 then note = note .. t("ui_watch_rolled", {count = tostring(w.first - 1)}) end
     local stats = groups.build(w,lineAt,t)
     local preview = w.summary and stats or w.expanded and excerpt(w, math.max(w.first,w.total-39),w.total,true)
@@ -163,7 +187,7 @@ function M.view(s)
     local a = excerpt(w, math.max(w.first,w.total-39),w.total)
     local view=rules.decorate(w,{
         elapsed=string.format("%02d:%02d", math.floor(age/60), age%60),
-        added=w.total-(w.seed or 0), rows=count, note=note:gsub("^ · ",""), gap=w.gap,
+        added=w.total-(w.seed or 0), rows=count, note=note:gsub("^ · ",""), gap=gap,
         errors=stats.levels[1], warnings=stats.levels[2], info=stats.levels[3], repeated=stats.repeated,
         stopped=w.stopped~=nil, expanded=w.expanded or w.summary, summary=w.summary, trend=w.trend,
         text=preview and preview.text or nil, previewCount=preview and preview.count or 0,
@@ -200,12 +224,19 @@ function M.active(s)
     return s.monitor and not s.monitor.stopped
 end
 
+-- The permission remains revocable while waiting for trailing rows and
+-- while the separate tool-free model is processing the filtered excerpt.
+function M.autoPending(s)
+    local w=s.monitor
+    return w and ((w.rule and w.rule.auto) or (w.post and w.post.auto) or w.client~=nil) or false
+end
+
 local function stopSampling(s,cx,w)
     stop(w)
-    if not w.changed then w.gap=true; return end
+    if not w.changed then recordGap(w,w.stopped); return end
     rules.dismiss(s,cx)
     w.ring,w.bytes,w.first,w.total,w.seed={},0,1,0,0
-    w.trend,w.arrivals,w.groups=nil,{},nil
+    w.trend,w.arrivals,w.groups,w.outcome=nil,{},nil,nil
     w.hit,w.result,w.matched,w.summary,w.expanded=nil,nil,nil,false,false
     if s.attachment and s.attachment.kind=="watch" then
         s.attachment,s.attachRev={kind="none",readOnly=true},(s.attachRev or 0)+1
@@ -225,9 +256,20 @@ function M.finished(s,cx,refresh,line)
     end
 end
 
-local function start(s, cx, refresh)
-    M.clear(s,cx)
+local function start(s, cx, refresh, initial)
     local w = {started=tern.now(), first=1, total=0, bytes=0, ring={}, arrivals={}, decode=tern.json and tern.json.decode}
+    -- Prepare a recurrence rule against one fresh sample before discarding a
+    -- stopped watch or its pinned attachment. Reuse that exact baseline.
+    if initial then
+        if not M.sample(w,cx,s.source) then
+            if w.changed then M.clear(s,cx) end
+            cx:toast("warning",t("ui_watch_no_baseline"))
+            return refresh(s,cx)
+        end
+        if not rules.arm(w,initial,cx,lineAt) then return refresh(s,cx) end
+        w.rule=initial
+    end
+    M.clear(s,cx)
     s.monitor = w
     local function tick(n)
         if s.dead or s.monitor ~= w or w.stopped or s.phase == "lost" then return end
@@ -245,7 +287,10 @@ local function start(s, cx, refresh)
         end
         if n and s.phase == "idle" then refresh(s,n) end
     end
-    tick(cx)
+    if initial then
+        w.timer=tern.timer(1000,tick)
+        refresh(s,cx)
+    else tick(cx) end
 end
 
 -- Returns true for every /watch subcommand, including invalid invocations.
@@ -283,6 +328,10 @@ function M.handle(s,cx,cmd,refresh,private)
             arg,propose="alert "..value,true
         end
     end
+    -- Presets use the existing review/edit card, never arm on first click.
+    local defaults={window="window 5m 3 same",timeout="timeout 2m",new="new 10m",
+        recovery="recovery",["repeat"]="repeat"}
+    if defaults[arg] then arg="propose "..defaults[arg] end
     local edit=arg:match("^propose%s+(.+)$")
     if edit then arg,propose="alert "..edit,true end
     local rule = arg:match("^alert%s+(.+)$")
@@ -291,7 +340,7 @@ function M.handle(s,cx,cmd,refresh,private)
         refresh(s,cx)
         return true
     end
-    local presets = {error=true,ready=true,done=true,off=true,rules=true,auto=true}
+    local presets = {error=true,ready=true,done=true,off=true,rules=true,more=true,auto=true}
     if rule or presets[arg] or arg == "alert" then
         if s.manualDest or s.checking then
             cx:toast("warning",t("ui_watch_manual"))
@@ -315,6 +364,10 @@ function M.handle(s,cx,cmd,refresh,private)
             refresh(s,cx)
             return true
         end
+        if type(value)=="table" and value.kind=="repeat" and (not w or w.stopped) then
+            start(s,cx,refresh,value)
+            return true
+        end
         if value and w then w.proposal=nil end
         if value=="off" and w and w.previewOnly then M.clear(s,cx) end
         if value and value~="off" and (not w or w.stopped) then start(s,cx,refresh) end
@@ -325,7 +378,7 @@ function M.handle(s,cx,cmd,refresh,private)
                 if s.monitor~=w or M.sample(w,cx,s.source) then return true end
                 stopSampling(s,cx,w)
                 return false
-            end)
+            end,lineAt)
         end
     elseif arg == "clear" then
         M.clear(s,cx)
