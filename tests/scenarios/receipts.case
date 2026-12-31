@@ -3,7 +3,7 @@ locale zh-CN
 ready
 run "echo sample-output; echo password=redaction-fixture" done
 key Meta+Enter
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"
 type "inspect"
 key Enter
 plugins expect "Attached screen sample=True dir=True"

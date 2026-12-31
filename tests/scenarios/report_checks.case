@@ -4,7 +4,9 @@ locale en
 ready
 key Meta+Enter
 plugins expect "Local background"
-click "[data-id='dock.composer.bar.enable_restricted']"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Limited auto"
+click "[data-id='dock.composer.grants.enable_restricted']"
 plugins expect "Limited auto on"
 type "seven checks"
 key Enter

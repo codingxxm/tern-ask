@@ -11,7 +11,10 @@ focus left
 run "pwd" done
 focus right
 plugins expect "pending command was canceled"
+plugins expect "Send"
+click "[data-id='dock.composer.bar.mode_picker']"
 plugins expect "Allow all this session"
+key Escape
 type "inspect"
 plugins expect "inspect"
 key Escape

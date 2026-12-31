@@ -4,7 +4,19 @@ locale zh-CN
 ready
 key Meta+Enter
 plugins expect "本地后台执行"
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"
+shot local
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "本次会话全部允许"
+shot modes
+click "[data-id='dock.composer.bar.back']"
+wait 300
+ready
+key Meta+Enter
+plugins expect "本地后台执行"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "本次会话全部允许"
+key Escape
 type "inspect"
 key Enter
 plugins expect "Attached screen sample=False dir=True"
@@ -13,11 +25,13 @@ plugins expect "发送时会刷新"
 focus left
 run "echo sample-output" done
 focus right
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"
 type "inspect"
 key Enter
 plugins expect "Attached screen sample=True dir=True"
-click "[data-id='dock.composer.attachments.remove']"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "关闭关联"
+click "[data-id='dock.composer.attachments.off']"
 plugins expect "已关闭终端关联"
 type "inspect"
 key Enter
@@ -29,7 +43,7 @@ ready
 key Meta+Enter
 plugins expect "已关闭终端关联"
 click "[data-id='dock.composer.attachments.enable']"
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"
 click "[data-id='dock.composer.attachments.preview']"
 plugins expect "发送时会刷新"
 plugins expect "sample-output"
@@ -37,4 +51,4 @@ shot live
 type "!inspect"
 plugins expect "不附内容及目录"
 key Enter
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"

@@ -55,20 +55,20 @@ exec /usr/bin/script -q /dev/null /bin/sh -c "$3"
     # Record any Ask write to the real tail process, even if the PTY does
     # not echo the payload. The harness itself still sends the final Ctrl+C.
     unexpected = work/"unexpected-write"
-    if any(case.stem == "remote_log" for case in cases):
+    if any(case.stem in {"remote_log", "composer"} for case in cases):
         # Keep the outer command stable, as it would be during a remote tail.
         # This is a local executable in the temporary test directory. The
         # mock SSH probe above fails for stream.invalid, selecting foreground.
         launcher = work/"ssh.exe"
         launcher.write_text("""#!/bin/sh
-echo '[ops@node logs]$ tail -f stream.log'
+echo '[ops@api-worker-03 logs]$ tail -f stream.log'
 exec /usr/bin/tail -f stream.log
 """)
         launcher.chmod(0o700)
         replace("routing.luau", "if parsed then return done(parsed, {}, n) end",
                 'if parsed and parsed.host == "stream.invalid" then parsed.identity = "42" end\n'
                 '            if parsed then return done(parsed, {}, n) end')
-    if any(case.stem in {"tail", "running", "remote_log", "branch_tail"} or case.stem.startswith("watch") for case in cases):
+    if any(case.stem in {"tail", "running", "remote_log", "composer", "branch_tail"} or case.stem.startswith("watch") for case in cases):
         guard = '''
 local function testRun(cx, id, text)
     local pane = cx.session:pane(id)

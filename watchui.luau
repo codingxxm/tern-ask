@@ -176,8 +176,8 @@ function M.panel(s)
     return ui.node("card",{key="watch",head=head,["end"]="dock.watch.controls"},children)
 end
 
-function M.start(s)
-    return watchButton(s,"start","ui_watch_start",{icon="activity"})
+function M.start(s, iconOnly)
+    return watchButton(s,"start","ui_watch_start",{icon="activity", iconOnly=iconOnly})
 end
 
 return M

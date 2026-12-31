@@ -1,0 +1,37 @@
+# Busy SSH in a narrow split. Switching views and inspecting the source keeps the draft.
+size 980 480 1
+locale zh-CN
+ready
+run @stream-directory@ done
+run "export PATH=$PWD:$PATH; echo '10:15:22 WARN Connection timed out' > stream.log && clear" done
+run "ssh.exe stream.invalid"
+expect "Connection timed out"
+key Meta+Enter
+plugins expect "最近 60 行"
+plugins expect "api-worker-03"
+plugins expect "只读分析"
+shot split
+type "这条超时是什么原因？"
+click "[data-id='dock.composer.attachments.preview']"
+plugins expect "发送时会刷新"
+plugins expect "Connection timed out"
+key Escape
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "分屏"
+plugins expect "这条超时是什么原因？"
+shot wide
+click "[data-id='dock.composer.bar.layout']"
+plugins expect "全屏"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "关闭关联"
+shot menu
+key Escape
+plugins expect "这条超时是什么原因？"
+click "[data-id='dock.composer.attachments.start']"
+plugins expect "观察中"
+plugins expect "这条超时是什么原因？"
+shot watch
+click 110 300
+expect-gone "ternask_"
+key Control+c
+finished

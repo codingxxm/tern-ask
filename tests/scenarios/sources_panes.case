@@ -43,7 +43,7 @@ type "@"
 key Enter
 plugins expect "多终端对比"
 key Escape
-plugins expect "已关联当前终端"
+plugins expect "最近 60 行"
 type "/scroll"
 key Enter
 plugins expect "仅本轮附加"

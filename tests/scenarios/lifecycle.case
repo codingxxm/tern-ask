@@ -6,13 +6,20 @@ plugins expect "Local background"
 type "/cwd /tmp"
 key Enter
 plugins expect "/tmp"
-click "[data-id='dock.composer.bar.enable_session']"
+plugins expect "Send"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Allow all this session"
+click "[data-id='dock.composer.grants.enable_session']"
 plugins expect "Auto-run enabled"
 type "execute"
 key Enter
 plugins expect "Result 1 ok"
 click "[data-id='dock.composer.bar.revoke_session']"
+wait 250
+plugins expect "Send"
+click "[data-id='dock.composer.bar.mode_picker']"
 plugins expect "Allow all this session"
+key Escape
 type "interrupt"
 key Enter
 plugins expect "Allow once"

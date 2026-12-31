@@ -4,7 +4,9 @@ ready
 run "echo sample-output" done
 key Meta+Enter
 plugins expect "Recent screen"
-click "[data-id='dock.composer.attachments.remove']"
+click "[data-id='dock.composer.attachments.picker']"
+plugins expect "Turn off"
+click "[data-id='dock.composer.attachments.off']"
 plugins expect "Terminal sharing off"
 key Escape
 wait 300

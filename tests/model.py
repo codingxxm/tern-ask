@@ -93,7 +93,7 @@ for line in sys.stdin:
         elif q == "change login inside SSH":
             assert data["mode"] == "chat" and not tool_names
             with Path(os.environ["ASK_E2E_STREAM"]).open("a") as stream:
-                stream.write("[ops@node logs]$ ssh next\n[ops@next logs]$ tail -f app\nERROR different-host\n")
+                stream.write("[ops@api-worker-03 logs]$ ssh next\n[ops@next logs]$ tail -f app\nERROR different-host\n")
             time.sleep(0.1)
             reply("Simulated nested login")
         elif q == "before log":

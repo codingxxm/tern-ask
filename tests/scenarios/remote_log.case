@@ -7,8 +7,10 @@ run "export PATH=$PWD:$PATH; echo INFO stream-sample-one > stream.log && clear" 
 run "ssh.exe stream.invalid"
 expect "stream-sample-one"
 key Meta+Enter
-plugins expect "终端忙或未确认空闲"
+plugins expect "最近 60 行"
 plugins expect "只读分析"
+plugins expect "api-worker-03"
+shot composer
 type "analyze this log"
 key Enter
 plugins expect "Received first sample"

@@ -27,7 +27,7 @@ local tern = {
             return {kind = kind, props = opts, children = children or opts.spans, label = opts.label or opts.placeholder}
         end,
         col = function(children) return {children = children} end,
-        button = function(text, opts) return {click = opts.actions.click, label = text} end,
+        button = function(text, opts) return {click = opts.actions.click, label = text, props = opts} end,
         span = label, badge = label,
         text = function(value) return type(value) == "string" and label(value) or {children = value} end,
     },
@@ -80,6 +80,8 @@ local function view(phase, auto, ticket, progress)
     assert(message({data = {op = "view", token = "fixture", phase = phase,
         zoomed = progress.zoomed, canFill = progress.canFill,
         monitor = progress.monitor, attachment = progress.attachment, readOnly = progress.readOnly,
+        sourceBusy = progress.sourceBusy, privacy = progress.privacy,
+        route = progress.route, probed = progress.probed, separateSource = progress.separateSource,
         mode = mode, target = target, auto = auto, ticket = ticket, rows = rows,
         reason = progress.reason, preference = progress.preference,
         options = progress.options, modeTicket = progress.modeTicket,
@@ -90,6 +92,7 @@ local function view(phase, auto, ticket, progress)
     local actions, labels, nodes = {}, {}, {}
     local function visit(node)
         if node.kind then nodes[node.kind] = node.props end
+        if node.props and node.props.key then nodes["key:" .. node.props.key] = node.props end
         if node.label then table.insert(labels, node.label) end
         if node.click then
             local act, value = node.click:match("^([%w_]+)=(.+)$")
@@ -131,6 +134,33 @@ do
 end
 
 assert(not view("idle", false).enable_session)
+-- An occupied shell has one low-noise status and never offers execution.
+-- Keep the host in old tool details too, without leaking detection internals.
+for _, lang in ipairs({"en", "zh"}) do
+    locale = lang
+    local dict = catalogs[lang]
+    local opts = {mode = "terminal", modeTicket = "readonly", target = "api-worker-03",
+        attachment = {kind = "live"}, readOnly = true, sourceBusy = true}
+    local buttons, text, nodes = view("idle", false, nil, opts)
+    assert(buttons.attach_preview and buttons.watch_start and not buttons.attach_off)
+    assert(not buttons.mode_picker and not buttons.enable_session)
+    assert(nodes["key:preview"].icon == "eye" and nodes["key:preview"].title == dict.ui_attach_preview)
+    assert(nodes["key:context"].title == dict.ui_busy and not text:find(dict.ui_busy, 1, true))
+    assert(text:find(opts.target, 1, true) and text:find(dict.ui_watch_readonly, 1, true))
+    opts.sourceBusy = false
+    opts.rows = {{kind = "tool", key = "tool9", command = "pwd", status = "done",
+        mode = "terminal", inferred = true, target = "old-worker"}}
+    local _, history, detail = view("idle", false, nil, opts)
+    assert(detail["key:context"].title == dict.ui_readonly and history:find("old-worker", 1, true))
+    assert(not history:find("根据提示符推测", 1, true) and not history:find("inferred from prompt", 1, true))
+    opts.privacy = {noExecution = true}
+    local _, disabled = view("idle", false, nil, opts)
+    assert(disabled:find(dict.ui_perm_disabled, 1, true))
+    opts.production, opts.route, opts.probed = true, "Gateway", "prod-east"
+    local _, target = view("idle", false, nil, opts)
+    assert(target:find(dict.ui_production, 1, true) and target:find("Gateway", 1, true)
+        and target:find("prod-east", 1, true))
+end
 -- Folding and clear confirmation are local UI state. A stale confirmation
 -- must never clear the monitor. A triggered alert opens the panel again.
 do
@@ -214,6 +244,38 @@ for _, mode in ipairs({"local", "ssh"}) do
     assert(checkFold() ~= key)
 end
 
+local function openModes(ticket, opts)
+    opts.modeTicket = "modes-" .. ticket
+    local toolbar = view("idle", false, ticket, opts)
+    assert(toolbar.mode_picker and not toolbar.enable_session and not toolbar.enable_restricted)
+    toolbar.mode_picker()
+    return view("idle", false, ticket, opts)
+end
+
+-- Compact directory names expand in the mode menu before any session grant.
+do
+    local dir = "/opt/application/services/服务日志"
+    local opts = {mode="local", modeTicket="dir", reason="reason_local",
+        context={localPane=true, dir=dir}, attachment={kind="live"}, allowRestricted=true}
+    local toolbar, brief = view("idle", false, "dir", opts)
+    assert(brief:find("…/服务日志", 1, true) and not brief:find(dir, 1, true))
+    toolbar.mode_picker()
+    local opened, details = view("idle", false, "dir", opts)
+    assert(details:find(dir, 1, true) and opened.enable_session and opened.enable_restricted)
+    chat.key(s, {name="escape"})
+    opened.enable_session()
+    opened.enable_restricted()
+    expect()
+    toolbar = view("idle", false, "dir", opts)
+    toolbar.mode_picker()
+    local beforeHide = view("idle", false, "dir", opts)
+    beforeHide.back()
+    expect("hide")
+    assert(not view("idle", false, "dir", opts).enable_session)
+    beforeHide.enable_session()
+    expect()
+end
+
 -- Local runs and chat must not suggest that SSH is involved. Previous tools
 -- in the transcript keep their own mode independently of the active target.
 for _, lang in ipairs({"zh", "en"}) do
@@ -231,7 +293,7 @@ for _, lang in ipairs({"zh", "en"}) do
         {kind = "reply", text = "ok"},
     }})
     assert(history.message.author == "Ask" and history.tool.title == dict.ui_local)
-    local localActions, localIdle = view("idle", false, "mac", {mode = "local",
+    local localActions, localIdle = openModes("mac", {mode = "local",
         context = {dir = "/tmp/mac", localPane = true}})
     assert(localActions.enable_session and localIdle:find("macOS", 1, true))
     assert(localIdle:find("/tmp/mac", 1, true) and localIdle:find("/context", 1, true))
@@ -265,7 +327,7 @@ assert(not mismatched.approve and not mismatched.approve_session)
 chat.key(s, {name = "enter", ctrl = true})
 expect()
 locale = "zh"
-local idle, translated = view("idle", false, "first", {context = {manual = false}})
+local idle, translated = openModes("first", {context = {manual = false}})
 assert(translated:find("未识别 · 目录 登录目录 · /context", 1, true))
 assert(idle.enable_session and not idle.revoke_session and not idle.approve_session)
 idle.enable_session()
@@ -326,7 +388,7 @@ do
 end
 
 do
-    local limited = view("idle", false, "limited", {allowRestricted=true})
+    local limited = openModes("limited", {allowRestricted=true})
     assert(limited.enable_restricted and limited.enable_session)
     limited.enable_restricted()
     expect("enable_restricted","limited")
@@ -334,13 +396,13 @@ do
     assert(active.revoke_session and not active.enable_session and not active.enable_restricted)
     active.revoke_session()
     expect("revoke_session")
-    local prod = view("idle",false,"prod",{production=true,allowRestricted=true})
+    local prod = openModes("prod",{production=true,allowRestricted=true})
     assert(not prod.enable_session and not prod.enable_restricted)
     limited.enable_restricted()
     expect()
     local approve = view("approval",false,"prod-call",{production=true,allowRestricted=true})
     assert(not approve.approve_session and approve.approve and approve.deny)
-    assert(not view("idle",false,"terminal",{mode="terminal",allowRestricted=true}).enable_restricted)
+    assert(not openModes("terminal",{mode="terminal",allowRestricted=true}).enable_restricted)
 end
 
 local one = view("approval", false, "a", {zoomed = false})

@@ -985,7 +985,7 @@ do
     event("ask","/ssh elsewhere")
     eq(view.route,nil);eq(view.production,false);eq(view.probed,nil)
     event("mode",nil,view.modeTicket,"terminal")
-    eq(view.production,true);eq(view.inferred,true);eq(view.route,"Gateway → App")
+    eq(view.production,true);eq(view.mode,"terminal");eq(view.target,"fixture");eq(view.route,"Gateway → App")
     event("close")
     h.production,h.policy=false,"restricted"
     calls.ask.run(cx)

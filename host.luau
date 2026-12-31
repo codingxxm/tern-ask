@@ -138,7 +138,10 @@ local function escape(s)
     if s.revision then return endEdit(s, false) end
     if s.phase == "approval" then return decide(s, "deny") end
     if s.phase == "idle" then
-        s.menu = false
+        -- The hide button parks this block without unmounting it. Do not
+        -- restore a permissions menu or accept an old grant after reopening.
+        s.menu, s.picking, s.attaching, s.previewing, s.perms = false, false, false, false, nil
+        s.serial = s.serial + 1
         deliver(s, {op = "hide"})
     elseif s.phase == "lost" then
         s.closing = true
@@ -430,7 +433,9 @@ local function event(s, ev, cx)
                 s.interruptRequested = true
                 deliver(s, {op = "interrupt", ticket = s.ticket})
             elseif (ev.act == "enable_session" or (ev.act == "enable_restricted" and s.allowRestricted))
-                and s.phase == "idle" and not (s.auto or s.restricted) and s.allowIdleSession and s.ticket then
+                and s.phase == "idle" and s.picking and s.modeTicket
+                and not (s.auto or s.restricted) and s.allowIdleSession and s.ticket then
+                s.picking, s.hasComposer, s.serial = false, false, s.serial + 1
                 deliver(s, {op = ev.act, ticket = s.ticket})
             elseif ev.act == "revoke_session" and (s.auto or s.restricted) then
                 deliver(s, {op = ev.act})
@@ -471,7 +476,6 @@ local function toolRow(row, id)
     -- Keep the full destination inside the disclosure. Long paths in Tern's
     -- unwrapped title squeeze a command into a single column on split panes.
     local destination = row.target or ""
-    if row.inferred then destination = t("ui_inferred_host", {host = destination}) end
     if row.route then destination = row.route .. " · " .. destination end
     if row.production then destination = t("ui_production") .. " · " .. destination end
     if row.dir then destination = destination .. " · " .. row.dir end
@@ -622,13 +626,61 @@ local function picker(s)
     return ui.node("row", {key = "modes", gap = "xs", wrap = true, responsive = false}, buttons)
 end
 
+local function grants(s)
+    local actions = {ui.badge(t("ui_review_each"), "muted")}
+    if s.allowRestricted then
+        table.insert(actions, ui.button(t("ui_limited"), {key = "enable_restricted", size = "sm",
+            variant = "quiet", title = t("ui_limited_hint"),
+            actions = {click = "enable_restricted=" .. s.serial}}))
+    end
+    table.insert(actions, button(t("ui_allow_session"), "enable_session=" .. s.serial))
+    return ui.node("row", {key = "grants", gap = "sm", align = "center", wrap = true, responsive = false}, actions)
+end
+
+local function localDirectory(s)
+    if s.mode == "local" and s.reason == "reason_local" and s.context and not s.context.manual then
+        return s.context.dir
+    end
+end
+
+local function shortDirectory(dir)
+    if not utf8.offset(dir, 25) then return dir end
+    local separator, leaf = dir:match("([/\\])([^/\\]+)[/\\]*$")
+    if not leaf then return dir end
+    local tail = utf8.offset(leaf, -18)
+    if tail and tail > 1 then leaf = "…" .. leaf:sub(tail) end
+    return "…" .. separator .. leaf
+end
+
+-- Leave room for the question. Expanding the mode picker always restores
+-- the full directory and routing details before offering automatic grants.
+local function compactStatus(s, evidence)
+    if s.phase ~= "idle" or not s.modeTicket or s.attaching or evidence or s.separateSource
+        or s.production or s.route or s.probed or s.journalAuto or (s.privacy and s.privacy.noExecution) then return end
+    local spans, title = {}, nil
+    if s.readOnly then
+        if s.target ~= "" then table.insert(spans, ui.span(s.target .. " · ", "muted")) end
+        table.insert(spans, ui.span(t("ui_watch_readonly"), "accent"))
+        title = t(s.sourceBusy and "ui_busy" or "ui_readonly")
+    elseif localDirectory(s) and not (s.picking or s.auto or s.restricted) then
+        local dir = shortDirectory(s.context.dir)
+        table.insert(spans, ui.span(modeTitle(s.mode), "accent"))
+        table.insert(spans, ui.span(" · " .. t("ui_short_dir", {dir = dir}), "muted"))
+        title = s.target .. " · " .. context.label(s.context, t)
+    else
+        return
+    end
+    return ui.node("text", {key="context", wrap="char", spans=spans, title=title})
+end
+
 local sourceLabels = {files="ui_files",watch = "ui_watch_sample", live = "ui_live", off = "ui_live_off", selection = "ui_attach_selection", screen = "ui_attach_screen",
     last = "ui_attach_last", none = "ui_attach_none", scroll = "ui_sources_scroll", panes = "ui_sources_panes"}
 
 local function attachmentRow(s, inlineStatus)
     local a = s.attachment
-    local function buttonFor(key, label, action, icon)
+    local function buttonFor(key, label, action, icon, title, on)
         return ui.button(label, {key = key, size = "sm", variant = "quiet", icon = icon,
+            title = title, on = on,
             actions = {click = "attach_" .. action .. "=" .. s.serial}})
     end
     local buttons = {}
@@ -682,43 +734,40 @@ local function attachmentRow(s, inlineStatus)
             label = label .. " · " .. count
             if a.clipped then label = label .. " · " .. t("ui_attach_clipped") end
         end
-        table.insert(buttons, buttonFor("picker", label .. " ▾", "picker", "layers"))
+        local live = a and a.kind == "live"
+        table.insert(buttons, buttonFor("picker", label .. " ▾", "picker", "layers",
+            live and t("ui_live_hint") or t("ui_attach_add"), live))
         if a and (a.kind == "live" or a.text) then
-            table.insert(buttons, buttonFor("preview", t(s.previewing and "ui_attach_hide" or "ui_attach_preview"), "preview", "eye"))
+            local preview = t(s.previewing and "ui_attach_hide" or "ui_attach_preview")
+            table.insert(buttons, buttonFor("preview", live and "" or preview, "preview", "eye", preview, s.previewing))
             if a.kind == "panes" and a.tags then
                 for i,tag in ipairs(a.tags) do
                     add("pane"..i,"@"..tag.label.." ×","srcdrop"..tag.id)
                 end
-            elseif a.kind == "live" then
-                if not s.monitor then table.insert(buttons, buttonFor("remove", t("ui_live_disable"), "off")) end
-            else
+            elseif not live then
                 table.insert(buttons, buttonFor("remove", t("ui_attach_remove"), "none"))
             end
         elseif a and a.kind == "off" then
             table.insert(buttons, buttonFor("enable", t("ui_live_on"), "live"))
         end
     end
+    if not s.monitor and not s.attaching and not s.sourceReview and not s.separateSource
+        and (not a or not a.text or a.kind == "live") then
+        if not inlineStatus then table.insert(buttons, ui.node("col", {grow=1})) end
+        table.insert(buttons, watchUI.start(s, inlineStatus and (s.cx.cols or 100) < 68))
+    end
     if inlineStatus then
-        table.insert(buttons,ui.node("col",{grow=1}))
-        local spans = {ui.span(t("ui_watch_readonly"),"accent")}
-        if s.target ~= "" then table.insert(spans,ui.span(" · " .. s.target,"muted")) end
-        table.insert(buttons,ui.node("text",{key="context",spans=spans,wrap="char",
-            title=t(s.sourceBusy and "ui_busy" or "ui_readonly")}))
+        table.insert(buttons, ui.node("col", {grow=1}))
+        table.insert(buttons, inlineStatus)
     end
-    if not s.monitor and not s.attaching and not s.sourceReview and not s.separateSource and (not a or not a.text) then
-        table.insert(buttons,ui.node("col",{grow=1}))
-        table.insert(buttons,watchUI.start(s))
-    end
-    return ui.node("row", {key = "attachments", gap = "xs", wrap = true, responsive = false}, buttons)
+    return ui.node("row", {key = "attachments", gap = "sm", align = "center", wrap = true, responsive = false}, buttons)
 end
 
 local function dock(s)
     local children, bar = {}, {}
     local evidence = s.sourceReview or (s.attachment and (s.attachment.kind == "scroll" or s.attachment.kind == "panes"))
     evidence = evidence or (s.attachment and (s.attachment.kind == "watch" or s.attachment.kind=="files"))
-    local inlineStatus = s.phase=="idle" and s.monitor and s.modeTicket and s.readOnly
-        and not (s.attaching or evidence or s.separateSource or s.production or s.route
-            or s.probed or s.inferred or s.journalAuto or s.context)
+    local inlineStatus = compactStatus(s, evidence)
     local idle, lost, running = s.phase == "idle", s.phase == "lost", s.phase == "running"
     if s.phase == "approval" and s.decided ~= s.ticket and s.ticket then
         local cmd = pendingCommand(s)
@@ -794,8 +843,9 @@ local function dock(s)
         if s.checking and idle then
             table.insert(bar, ui.node("spinner", {label = t("ui_checking")}))
         elseif idle and s.modeTicket and not s.sourceBusy then
-            table.insert(bar, button(t(titles[s.preference]) .. (s.picking and " ▴" or " ▾"),
-                "mode_picker=" .. s.serial))
+            table.insert(bar, ui.button(t(titles[s.preference]) .. (s.picking and " ▴" or " ▾"),
+                {key="mode_picker", size="sm", variant="quiet", on=s.picking, title=t("ui_mode_hint"),
+                    actions={click="mode_picker=" .. s.serial}}))
         elseif lost then
             table.insert(bar, ui.badge(t("ui_stopped"), "warning"))
         elseif not idle then
@@ -817,13 +867,6 @@ local function dock(s)
         table.insert(bar, ui.node("col", {grow = 1}))
         if (s.auto or s.restricted) and not lost then
             table.insert(bar, button(t("ui_revoke"), "revoke_session=" .. s.serial))
-        elseif idle and s.ticket and s.allowIdleSession and not evidence and not (s.menu or s.attaching) then
-            if s.allowRestricted then
-                table.insert(bar, ui.button(t("ui_limited"), {key = "enable_restricted", size = "sm",
-                    variant = "quiet", title = t("ui_limited_hint"),
-                    actions = {click = "enable_restricted=" .. s.serial}}))
-            end
-            table.insert(bar, button(t("ui_allow_session"), "enable_session=" .. s.serial))
         end
         if running and s.canInterrupt and s.ticket and not s.interrupting and not s.stopping then
             table.insert(bar, button(t("ui_interrupt"), "interrupt=" .. s.serial))
@@ -833,10 +876,15 @@ local function dock(s)
                 icon = "more", title = t("ui_conversations"), actions = {click = "conversations"}}))
         end
         local back = idle and t("ui_hide") or lost and t("ui_return") or (running and t("ui_stop_waiting") or t("ui_stop"))
-        table.insert(bar, button(back, "back", false, {"esc"}))
+        if idle then
+            table.insert(bar, ui.button("", {key = "back", size = "sm", variant = "quiet", icon = "arrow-down",
+                title = back .. " (Esc)", actions = {click = "back"}}))
+        else
+            table.insert(bar, button(back, "back", false, {"esc"}))
+        end
         if idle and not s.checking then table.insert(bar, button(t("ui_send"), "submit", true, {"enter"})) end
     end
-    if not lost and not (idle and s.checking) then
+    if not inlineStatus and not lost and not (idle and s.checking) then
         -- Keep the destination and reason visible through approval and execution.
         -- Let long hostnames and paths wrap independently of the action buttons.
         local style = s.phase == "approval" and "strong warning" or "strong accent"
@@ -849,36 +897,41 @@ local function dock(s)
         elseif s.privacy and s.privacy.noExecution then
             table.insert(spans,ui.span(t("ui_perm_disabled"),"accent"))
         elseif s.readOnly then
-            if s.monitor then
-                table.insert(spans, ui.span(t("ui_watch_readonly"), "accent"))
-            else
-                table.insert(spans, ui.span(t(s.sourceBusy and "ui_busy" or "ui_readonly"), "strong warning"))
-            end
+            table.insert(spans, ui.span(t("ui_watch_readonly"), "accent"))
         else
             table.insert(spans, ui.span(modeTitle(s.mode), style))
         end
         if s.separateSource then
             table.insert(spans, ui.span(" · " .. t("ui_split_target", {source=s.separateSource, target=s.target}), "strong warning"))
         elseif s.target ~= "" then
-            local host = s.inferred and t("ui_inferred_host", {host = s.target}) or s.target
+            local host = s.target
             if s.probed then
                 local label = t("ui_probed_host", {host = s.probed})
                 host = s.target == s.probed and label or s.target .. " · " .. label
             end
-            table.insert(spans, ui.span(" · " .. host, s.inferred and "strong warning" or "strong"))
+            table.insert(spans, ui.span(" · " .. host, "strong"))
         end
-        local reasonText = not s.readOnly and not evidence and not s.attaching and reasonLabel(s.reason)
-        if reasonText then table.insert(spans, ui.span(" · " .. reasonText, "muted")) end
-        if s.context and not evidence and not (s.attaching or s.menu) then table.insert(spans, ui.span(" · " .. context.label(s.context, t), "muted")) end
-        if not inlineStatus then
-            table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
+        if not evidence and not s.attaching then
+            local dir = idle and localDirectory(s)
+            local reasonText = not s.readOnly and not dir and reasonLabel(s.reason)
+            if reasonText then table.insert(spans, ui.span(" · " .. reasonText, "muted")) end
+            if s.context and not s.menu then
+                local label = dir and t("ui_short_dir", {dir=dir}) or context.label(s.context, t)
+                table.insert(spans, ui.span(" · " .. label, "muted"))
+            end
         end
+        table.insert(children, ui.node("text", {key = "context", wrap = "char", spans = spans}))
         if s.mode == "terminal" and (s.phase == "approval" or running) then
             local guidance = t(running and "ui_terminal_running_hint" or "ui_terminal_confirm")
             table.insert(children, ui.node("text", {key = "foreground", wrap = "char",
                 spans = {ui.span(guidance, "strong warning")}}))
         end
-        if idle and s.modeTicket and s.picking then table.insert(children, picker(s)) end
+    end
+    if idle and s.modeTicket and s.picking then
+        table.insert(children, picker(s))
+        if s.ticket and s.allowIdleSession and not (evidence or s.auto or s.restricted) then
+            table.insert(children, grants(s))
+        end
     end
     if idle and s.menu and s.modeTicket then
         table.insert(children, ui.node("row", {key = "chats", gap = "xs", wrap = true}, {
@@ -905,7 +958,7 @@ local function dock(s)
     if idle and s.monitor and s.modeTicket and not (s.sourceReview or s.attaching or s.menu or s.picking) then
         table.insert(parts,watchUI.panel(s))
     end
-    table.insert(parts,ui.node("col", {key = "composer", composerPart = "composer", gap = "xs",
+    table.insert(parts,ui.node("col", {key = "composer", composerPart = "composer", gap = "sm",
         foldUnfocused = false, ask = s.phase == "approval"}, children))
     return ui.node("col", {gap="sm"},parts)
 end
@@ -1005,7 +1058,7 @@ tern.on("message", function(ev)
         s.auto, s.restricted, s.allowRestricted = auto, restricted, allowRestricted
         s.context, s.separateSource, s.failure = d.context, d.separateSource, d.failure
         s.rows, s.phase, s.mode, s.target = d.rows, d.phase, mode, target
-        s.route, s.production, s.probed, s.inferred = d.route, d.production, d.probed, d.inferred
+        s.route, s.production, s.probed = d.route, d.production, d.probed
         s.ticket = ticket
         s.followToken,s.progressPending=d.followToken,d.progressPending
         if s.dispatching then

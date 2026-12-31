@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 Select an error in a [Tern](https://stencil.so/tern) terminal and press **⌘Enter** on macOS or **Ctrl+Alt+A** on Windows and Linux. Ask opens beside your shell. You can review the proposed command, follow its output, run a check yourself and continue the conversation in the same pane.
 
-**Ask 8.0.0** uses Tern’s native chat UI, Carly’s model setting and your local [omp](https://github.com/can1357/oh-my-pi) sign-in. It works with local shells, SSH sessions, interactive bastions and containers. The remote host needs no agent. [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts) is optional.
+**Ask 8.0.1** uses Tern’s native chat UI, Carly’s model setting and your local [omp](https://github.com/can1357/oh-my-pi) sign-in. It works with local shells, SSH sessions, interactive bastions and containers. The remote host needs no agent. [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts) is optional.
 
 ![Ask in split view with a terminal on the left and a command result and follow-up on the right](docs/screenshots/local-command-results.png)
 
@@ -29,11 +29,11 @@ Change the shortcut in **Settings → Keyboard**. On macOS, Ask adds its action 
 ## Follow a problem across commands
 
 1. **Ask about the terminal beside the chat.** By default each question and follow-up includes a fresh snapshot of the source pane’s visible output, up to 60 lines and 8,000 bytes. Ask does not stream logs to the model between questions. While `tail -f` is running, try “What looks unusual here?” When more lines arrive, ask “What changed?”
-2. **Choose what to share.** **Preview** shows the filtered screen now. Ask refreshes it when you send. To pin text for one turn, choose **Screen snapshot**, a selection or the last command. With sharing enabled, a selection takes priority on opening or resuming an idle chat unless another attachment is pinned. **Last command** needs an idle local shell with command records. It includes the exit status and any visible output whose boundaries Ask can identify.
-3. **Pause sharing.** Start a question with `!` to omit the attachment and directory for one turn. **Turn off** stops automatic sharing until you choose **Link terminal**. Previous messages and tool results stay in the model’s history. Check for sensitive information that filtering may miss.
+2. **Choose what to share.** Click the eye icon beside **Recent screen** to preview the filtered output. Ask refreshes it when you send. To pin text for one turn, choose **Screen snapshot**, a selection or the last command. With sharing enabled, a selection takes priority on opening or resuming an idle chat unless another attachment is pinned. **Last command** needs an idle local shell with command records. It includes the exit status and any visible output whose boundaries Ask can identify.
+3. **Pause sharing.** Start a question with `!` to omit the attachment and directory for one turn. **Recent screen → Turn off** stops automatic sharing until you choose **Link terminal**. Previous messages and tool results stay in the model’s history. Check for sensitive information that filtering may miss.
 4. **Keep working in the shell.** You can ask questions while `tail -f`, `top` or `kubectl logs -f` runs. Foreground execution requires a recognizable idle prompt. If Ask cannot confirm one, it switches to read-only analysis and sends no keystrokes. After a manual command finishes in the same local shell, Ask refreshes its directory and keeps your chat and draft. Manual commands invalidate pending approvals and automatic grants. A change of execution target starts a fresh model session. Earlier messages remain visible locally.
 
-The shortcut reuses the chat for that source pane. A second terminal has its own conversation, even on the same host. **Full screen** and **Split view** keep the draft and history. Use **… → New chat** to start over or **End chat** to close it.
+The shortcut reuses the chat for that source pane. A second terminal has its own conversation, even on the same host. **Full screen** and **Split view** keep the draft and history. Click the down arrow beside **Send** to hide an idle chat. Use **… → New chat** to start over or **End chat** to close it.
 
 ## Control sharing and attach text
 
@@ -45,7 +45,7 @@ Open **Sharing & permissions** in the source menu above the editor. Toggle autom
 
 ## Watch logs and set alerts
 
-Start `tail -f app.log` in the left pane, open Ask and choose **Watch output** or type `/watch`. You can hide the chat while it watches. Ask samples output without typing into the terminal. After Ctrl+C in the same local shell, you can keep asking about the error. Stop watching to let Ask recheck whether commands are available.
+Start `tail -f app.log` in the left pane, open Ask and choose **Watch output** (the waveform icon in a narrow split) or type `/watch`. You can hide the chat while it watches. Ask samples output without typing into the terminal. After Ctrl+C in the same local shell, you can keep asking about the error. Stop watching to let Ask recheck whether commands are available.
 
 In **Samples**, the **Attach** button shows how many rows will fit. **Summary** counts severity levels and groups similar entries. Ask checks structured levels and common Chinese log markers. Java exceptions with the same headline can form separate groups when their causes or stack frames differ. Use each group’s first and last sample IDs to find the original rows.
 
@@ -97,6 +97,8 @@ Review the target, directory and steps before using a template. Ask clears autom
 
 Check the **execution mode, host, directory and script**. Choose **Allow once** or **Deny**. **Edit command → Review changes** validates the edited script and requires a new decision. **Copy** leaves the command for you to run. **Insert in terminal** fills one line without pressing Enter, only at an unchanged, empty local prompt in the same directory.
 
+While idle, open the mode menu below the editor (default **Auto**) to check the target and available grants. **Auto** selects where commands run. It does not approve them. When auto-run is enabled, the toolbar shows its status and an **Ask each time** button to revoke it.
+
 | Permission | What happens |
 | --- | --- |
 | **Chat only** | Choose this mode to ask questions without giving the model a command tool. |
@@ -108,13 +110,13 @@ Limited auto accepts `pwd`, `date`, `id`, `whoami`, `uname`, `uname -s` and `una
 
 ### With SSH Hosts 0.3.0 or later
 
-In [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts), edit a profile and choose **Ask default**. Save and reconnect through SSH Hosts. Ask checks the pane and running SSH command before showing the profile name and jump route. It labels the host reported by SSH separately from a host inferred from the prompt.
+In [SSH Hosts](https://github.com/codingxxm/tern-ssh-hosts), edit a profile and choose **Ask default**. Save and reconnect through SSH Hosts. Ask checks the pane and running SSH command before showing the profile name and jump route. It identifies the host reported by a separate SSH probe when available.
 
 **Production** profiles disable both automatic grants on matched connections. A saved name helps identify a route but does not verify a server. A manual `/ssh` binding is a separate target and does not inherit the saved profile’s policy.
 
 ## Where commands run
 
-While idle, choose **Auto**, **Background**, **Current terminal** or **Chat only**. The status line shows the effective mode and why Ask chose it. Changing the mode, target or working directory clears automatic grants.
+While idle, choose **Auto**, **Background**, **Current terminal** or **Chat only**. In read-only sessions the composer shows **Read-only** and the host name when available. Open the mode menu to see the full path for an abbreviated local directory. Changing the mode, target or working directory clears automatic grants.
 
 | Effective mode | How Auto chooses it |
 | --- | --- |

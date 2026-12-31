@@ -322,7 +322,6 @@ local function paint(s, cx)
         mode = s.mode, target = s.target, reason = s.reason,
         separateSource = s.manualDest and s.mode == "ssh" and sourceLabel(s) or nil,
         route = s.profile and s.profile.route, production = s.production,
-        inferred = s.mode == "terminal" and s.promptHost ~= nil,
         probed = s.mode == "ssh" and s.probeHost or nil,
         preference = s.preference, options = s.options, modeTicket = s.modeTicket,
         canFill = canFill(s, cx),
@@ -905,8 +904,7 @@ local function callbacks(s)
             s.toolNumber = s.toolNumber + 1
             local row = {kind = "tool", key = "tool-" .. s.toolNumber,
                 mode = s.mode, target = s.target, dir = s.context.dir, command = script, status = "pending",
-                production = s.production, route = s.profile and s.profile.route,
-                inferred = s.mode == "terminal" and s.promptHost ~= nil}
+                production = s.production, route = s.profile and s.profile.route}
             table.insert(s.rows, row)
             trimRows(s)
             s.call = {id = id, ticket = nonce(), row = row, context = s.context, prompt = prompt}

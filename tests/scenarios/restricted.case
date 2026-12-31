@@ -3,7 +3,9 @@ locale en
 ready
 plugins run plugin.tern-ask.ask
 plugins expect "Local background"
-click "[data-id='dock.composer.bar.enable_restricted']"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Limited auto"
+click "[data-id='dock.composer.grants.enable_restricted']"
 plugins expect "Limited auto on"
 type "diagnose"
 key Enter
@@ -17,7 +19,11 @@ plugins expect "Result 2 failed"
 plugins expect "Limited auto on"
 shot limited
 click "[data-id='dock.composer.bar.revoke_session']"
+wait 250
+plugins expect "Send"
+click "[data-id='dock.composer.bar.mode_picker']"
 plugins expect "Allow all this session"
+key Escape
 type "diagnose"
 key Enter
 plugins expect "Allow once"

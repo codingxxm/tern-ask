@@ -4,7 +4,9 @@ locale en
 ready
 key Meta+Enter
 plugins expect "Local background"
-click "[data-id='dock.composer.bar.enable_session']"
+click "[data-id='dock.composer.bar.mode_picker']"
+plugins expect "Allow all this session"
+click "[data-id='dock.composer.grants.enable_session']"
 plugins expect "Auto-run enabled"
 type "draft-kept"
 click "[data-id='dock.composer.bar.conversations']"
